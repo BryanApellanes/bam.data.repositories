@@ -13,6 +13,9 @@
     <ProjectReference Include="..\..\bam.shell\bam.shell\bam.shell.csproj" />
     <ProjectReference Include="..\..\bam.test\bam.test\bam.test.csproj" />
     <ProjectReference Include="..\bam.data.repositories\bam.data.repositories.csproj" />
+    <!-- Test only: the runtime DAO generator, for the SQLite-backed DaoRepository test. bam.generators depends on
+         bam.data.repositories, never on these tests, so there is no cycle. -->
+    <ProjectReference Include="..\..\bam.generators\bam.generators\bam.generators.csproj" />
   </ItemGroup>
 
 </Project>

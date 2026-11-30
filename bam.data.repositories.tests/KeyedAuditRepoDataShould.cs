@@ -1,4 +1,7 @@
+using Bam.Data.Schema;
+using Bam.Data.SQLite;
 using Bam.DependencyInjection;
+using Bam.Generators;
 using Bam.Test;
 
 namespace Bam.Data.Repositories.Tests
@@ -53,10 +56,13 @@ namespace Bam.Data.Repositories.Tests
                 () => new MemoryRepository(),
                 repository =>
                 {
-                    KeyedThing first = new KeyedThing { Name = "alpha", Note = "first" }.SaveByKey<KeyedThing>(repository)!;
-                    KeyedThing second = new KeyedThing { Name = "alpha", Note = "second" }.SaveByKey<KeyedThing>(repository)!;
+                    KeyedThing first = new KeyedThing { Name = "alpha", Note = "first", CreatedBy = "alice", Created = FirstCreated, Deleted = FirstDeleted }
+                        .SaveByKey<KeyedThing>(repository)!;
+                    KeyedThing second = new KeyedThing { Name = "alpha", Note = "second", CreatedBy = "mallory", Created = FirstCreated.AddDays(1) }
+                        .SaveByKey<KeyedThing>(repository)!;
                     KeyedThing stored = repository.RetrieveAll<KeyedThing>().Single();
-                    return new UpsertOutcome(repository.CountOf<KeyedThing>(), stored.Note, stored.Id == first.Id, second.Uuid == first.Uuid, second.Cuid == first.Cuid);
+                    return new UpsertOutcome(repository.CountOf<KeyedThing>(), stored.Note, stored.Id == first.Id, second.Uuid == first.Uuid, second.Cuid == first.Cuid,
+                        stored.Created, stored.CreatedBy, stored.Deleted);
                 })
                 .TheTest
                 .ShouldPass<UpsertOutcome>((because, outcome) =>
@@ -65,6 +71,9 @@ namespace Bam.Data.Repositories.Tests
                     because.ItsTrue($"it carries the second save's values ({outcome.Note})", outcome.Note == "second");
                     because.ItsTrue("it keeps the first save's id", outcome.KeepsId);
                     because.ItsTrue("and its uuid and cuid", outcome.KeepsUuid && outcome.KeepsCuid);
+                    because.ItsTrue($"it keeps the first save's created time ({outcome.Created:O})", outcome.Created == FirstCreated);
+                    because.ItsTrue($"and who created it ({outcome.CreatedBy})", outcome.CreatedBy == "alice");
+                    because.ItsTrue($"an upsert doesn't revive a soft-deleted row ({outcome.Deleted:O})", outcome.Deleted == FirstDeleted);
                 })
                 .SoBeHappy()
                 .UnlessItFailed();
@@ -87,7 +96,10 @@ namespace Bam.Data.Repositories.Tests
                         first.CompositeKey == same.CompositeKey,
                         first.Key != other.Key,
                         unkeyedOne.CompositeKeyProperties,
-                        unkeyedOne.Key != unkeyedTwo.Key);
+                        unkeyedOne.Key != unkeyedTwo.Key,
+                        first.Equals(same) && first.GetHashCode() == same.GetHashCode(),
+                        !first.Equals(other),
+                        !unkeyedOne.Equals(unkeyedTwo));
                 })
                 .TheTest
                 .ShouldPass<KeyOutcome>((because, outcome) =>
@@ -99,16 +111,95 @@ namespace Bam.Data.Repositories.Tests
                     because.ItsTrue($"a type that declares no key still keys on uuid and cuid ({string.Join(",", outcome.UnkeyedProperties)})",
                         outcome.UnkeyedProperties.SequenceEqual(new[] { "Cuid", "Uuid" }));
                     because.ItsTrue("so its instances stay distinct", outcome.UnkeyedDistinct);
+                    because.ItsTrue("instances with the same declared key are equal and hash alike", outcome.SameKeyEqual);
+                    because.ItsTrue("different declared keys are not equal", outcome.DifferentKeyNotEqual);
+                    because.ItsTrue("an undeclared type's instances are not equal", outcome.UnkeyedNotEqual);
                 })
                 .SoBeHappy()
                 .UnlessItFailed();
         }
 
-        private sealed record KeyOutcome(string[] DeclaredProperties, bool SameKey, bool SameCompositeKey, bool DifferentKey, string[] UnkeyedProperties, bool UnkeyedDistinct);
+        [UnitTest]
+        public void LoadAndUpsertByKeyThroughASqliteDaoRepository()
+        {
+            When.A<DaoRepository>("saves by key twice and loads by key through a runtime-generated DAO repository on SQLite",
+                NewSqliteRepository,
+                repository =>
+                {
+                    try
+                    {
+                        repository.AddType(typeof(KeyedThing));
+                        KeyedThing first = new KeyedThing { Name = "alpha", Note = "first", CreatedBy = "alice" }.SaveByKey<KeyedThing>(repository)!;
+                        new KeyedThing { Name = "alpha", Note = "second", CreatedBy = "mallory" }.SaveByKey<KeyedThing>(repository);
+                        KeyedThing? loaded = repository.LoadByKey<KeyedThing>(new KeyedThing { Name = "alpha" }.Key);
+                        return new SqliteOutcome(
+                            repository.Query<KeyedThing>(new Dictionary<string, object> { { nameof(KeyedThing.Name), "alpha" } }).Count(),
+                            loaded?.Note,
+                            loaded?.Uuid == first.Uuid,
+                            loaded?.CreatedBy,
+                            repository.LoadByKey<KeyedThing>(new KeyedThing { Name = "missing" }.Key) is null,
+                            repository.LastException?.Message);
+                    }
+                    finally
+                    {
+                        Cleanup(repository);
+                    }
+                })
+                .TheTest
+                .ShouldPass<SqliteOutcome>((because, outcome) =>
+                {
+                    because.ItsTrue($"the repository raised no exception ({outcome.LastException})", outcome.LastException is null);
+                    because.ItsTrue($"one row is stored on SQLite, not two ({outcome.Rows})", outcome.Rows == 1);
+                    because.ItsTrue($"LoadByKey finds it with the second save's values ({outcome.Note})", outcome.Note == "second");
+                    because.ItsTrue("it is the first save's row", outcome.SameUuid);
+                    because.ItsTrue($"its creator is kept ({outcome.CreatedBy})", outcome.CreatedBy == "alice");
+                    because.ItsTrue("a key nobody stored finds nothing", outcome.MissingIsNull);
+                })
+                .SoBeHappy()
+                .UnlessItFailed();
+        }
+
+        private static readonly DateTime FirstCreated = new DateTime(2026, 11, 1, 9, 0, 0, DateTimeKind.Utc);
+        private static readonly DateTime FirstDeleted = new DateTime(2026, 11, 2, 9, 0, 0, DateTimeKind.Utc);
+
+        private static DaoRepository NewSqliteRepository()
+        {
+            ServiceRegistry registry = new ServiceRegistry()
+                .For<IDaoCodeWriter>().Use<HandlebarsCSharpDaoCodeWriter>()
+                .For<ISchemaProvider>().Use<SchemaProvider>()
+                .For<IDaoGenerator>().Use<DaoGenerator>()
+                .For<IWrapperGenerator>().Use<HandlebarsWrapperGenerator>();
+            string directory = Path.Combine(Path.GetTempPath(), "bam_data_repositories_tests", Guid.NewGuid().ToString());
+            Directory.CreateDirectory(directory);
+            DaoRepository repository = registry.Get<DaoRepository>();
+            repository.Database = new SQLiteDatabase(directory, "KeyedAuditRepoData");
+            return repository;
+        }
+
+        private static void Cleanup(DaoRepository repository)
+        {
+            try
+            {
+                string directory = Path.GetDirectoryName((repository.Database as SQLiteDatabase)?.DatabaseFile?.FullName) ?? string.Empty;
+                if (Directory.Exists(directory))
+                {
+                    Directory.Delete(directory, true);
+                }
+            }
+            catch (IOException)
+            {
+                // best effort: SQLite may still hold the file briefly
+            }
+        }
+
+        private sealed record SqliteOutcome(int Rows, string? Note, bool SameUuid, string? CreatedBy, bool MissingIsNull, string? LastException);
+
+        private sealed record KeyOutcome(string[] DeclaredProperties, bool SameKey, bool SameCompositeKey, bool DifferentKey, string[] UnkeyedProperties, bool UnkeyedDistinct,
+            bool SameKeyEqual, bool DifferentKeyNotEqual, bool UnkeyedNotEqual);
 
         private sealed record LoadOutcome(string SavedUuid, string? ByRepositoryUuid, string? ByInstanceNote, string ProbeUuid, bool ProbeCuidMatches, bool MissingIsNull);
 
-        private sealed record UpsertOutcome(int Rows, string? Note, bool KeepsId, bool KeepsUuid, bool KeepsCuid);
+        private sealed record UpsertOutcome(int Rows, string? Note, bool KeepsId, bool KeepsUuid, bool KeepsCuid, DateTime? Created, string? CreatedBy, DateTime? Deleted);
     }
 
     /// <summary>

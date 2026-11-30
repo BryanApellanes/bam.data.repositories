@@ -31,7 +31,9 @@
         
         /// <summary>
         /// Save the current instance to the specified repository, first checking if an instance with the same key is already saved.
-        /// If an instance already exists it is updated with the state of this instance.
+        /// If an instance already exists it is updated with the state of this instance, except for its stored identity and
+        /// audit state: <c>Id</c>, <c>Uuid</c>, <c>Cuid</c>, <c>Created</c>, <c>CreatedBy</c> and <c>Deleted</c> keep their
+        /// stored values, so an upsert neither re-attributes a row nor revives a soft-deleted one.
         /// </summary>
         /// <param name="repository"></param>
         /// <typeparam name="T"></typeparam>
@@ -76,6 +78,14 @@
                 // (bam.data.repositories#20).
                 this.Id = stored.Id;
                 this.Created = stored.Created;
+            }
+            if (existing is IAuditRepoData audited)
+            {
+                // The rest of the stored audit state survives an upsert too: who created the row, and whether it was
+                // soft-deleted. Re-saving by key never re-attributes a row or revives a deleted one; reviving is an
+                // explicit act (set Deleted to null and Save).
+                this.CreatedBy = audited.CreatedBy;
+                this.Deleted = audited.Deleted;
             }
 
             return existing;
