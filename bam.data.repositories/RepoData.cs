@@ -7,8 +7,14 @@ namespace Bam.Data.Repositories
     /// An abstract base class defining common
     /// properties for any object that is stored in a Repository.
     /// </summary>
+    /// <remarks>
+    /// Implements <see cref="IHasUuid"/> and <see cref="IHasCuid"/> because repository code tests for them:
+    /// <see cref="Repository.LoadByKey{T}(ulong)"/> only returns a row that is <see cref="IHasUuid"/>, and
+    /// <see cref="KeyedAuditRepoData"/> copies the stored uuid and cuid back through both. Without them
+    /// <c>LoadByKey</c> never found anything and <c>SaveByKey</c> always inserted (bam.data.repositories#20).
+    /// </remarks>
     [Serializable]
-	public abstract class RepoData : IRepoData
+	public abstract class RepoData : IRepoData, IHasUuid, IHasCuid
 	{
         /// <summary>
         /// Gets or sets the identifier for the current instance.  This should be

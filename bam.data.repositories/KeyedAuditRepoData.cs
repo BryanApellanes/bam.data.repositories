@@ -69,6 +69,14 @@
             {
                 this.Cuid = hasCuid.Cuid;
             }
+            if (existing is IRepoData stored)
+            {
+                // SaveByKey copies this instance's properties onto the stored row; without the stored id and created
+                // time, the copy would carry Id 0 (so Save inserts a duplicate) and a new created time
+                // (bam.data.repositories#20).
+                this.Id = stored.Id;
+                this.Created = stored.Created;
+            }
 
             return existing;
         }

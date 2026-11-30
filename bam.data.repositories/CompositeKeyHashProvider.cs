@@ -1,4 +1,6 @@
-﻿namespace Bam.Data.Repositories
+﻿using System.Reflection;
+
+namespace Bam.Data.Repositories
 {
     internal static class CompositeKeyHashProvider
     {
@@ -10,13 +12,23 @@
         }
         
         /// <summary>
-        /// Gets the names of properties of the specified type that are adorned with the CompositeKeyAttribute.
+        /// Gets the sorted names of the properties that make up the specified type's composite key: the properties the
+        /// type (or a base below <see cref="RepoData"/>) adorns with <see cref="CompositeKeyAttribute"/>.
         /// </summary>
-        /// <param name="type"></param>
-        /// <returns></returns>
+        /// <remarks>
+        /// <see cref="RepoData"/> adorns its own <see cref="RepoData.Uuid"/> and <see cref="RepoData.Cuid"/>, which are
+        /// random per instance. They are the key only for a type that declares no key of its own; when a type declares
+        /// one, they are left out, so two instances with the same declared values have the same key
+        /// (bam.data.repositories#20). Including them made every instance's key unique, so <c>LoadByKey</c> and
+        /// <c>SaveByKey</c> could never match a stored row.
+        /// </remarks>
+        /// <param name="type">The type whose key properties to get.</param>
+        /// <returns>The key property names, sorted.</returns>
         public static string[] GetCompositeKeyProperties(Type type)
         {
-            List<string> props = type.GetPropertiesWithAttributeOfType<CompositeKeyAttribute>().Select(pi => pi.Name).ToList();
+            PropertyInfo[] adorned = type.GetPropertiesWithAttributeOfType<CompositeKeyAttribute>();
+            PropertyInfo[] declared = adorned.Where(pi => pi.DeclaringType != typeof(RepoData)).ToArray();
+            List<string> props = (declared.Length > 0 ? declared : adorned).Select(pi => pi.Name).ToList();
             Args.ThrowIf(props.Count == 0, $"No properties adorned with {nameof(CompositeKeyAttribute)} defined on type ({0})", type.Name);
             props.Sort();
             return props.ToArray();
