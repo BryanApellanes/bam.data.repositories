@@ -228,6 +228,11 @@ namespace Bam.Data.Repositories
 		/// type is added falls back to the empty type set's name. A generated schema repository (the parameterless
 		/// constructor) keeps the file named for its type alone, as before.
 		/// </para>
+		/// <para>
+		/// Because that first read registers the types, it closes the type set just as the first operation does: add every
+		/// type before reading <see cref="Database"/>. A type added afterwards is not generated, and <see cref="AddType(Type)"/>
+		/// logs a warning (bam.data.repositories#36).
+		/// </para>
 		/// </summary>
 		/// <remarks>
 		/// Before bam.data.repositories#28 a repository built with a generator defaulted to the empty type set's file, one
@@ -460,6 +465,13 @@ namespace Bam.Data.Repositories
                 SetDaoNamespace(type);
             }
 			base.AddType(type);
+            if (_isInitialized && TypeToDaoGenerator != null && !TypeToDaoGenerator.Types.Contains(type))
+            {
+                // The generator took its types when they were registered (Initialize, or the first read of a default
+                // Database); a later type never reaches it (bam.data.repositories#36).
+                Logger?.Warning("{0} was added after this repository's types were registered, so no DAO will be generated for it. Add every type before the first operation or the first read of Database.", type.FullName!);
+            }
+
             if (NullifyDaoAssemblyOnAddType)
             {
                 _daoAssembly = null;

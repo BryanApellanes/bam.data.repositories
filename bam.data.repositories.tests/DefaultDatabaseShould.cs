@@ -129,6 +129,34 @@ namespace Bam.Data.Repositories.Tests
         }
 
         [UnitTest]
+        public void CloseTheTypeSetOnTheFirstReadOfADefaultDatabase()
+        {
+            When.A<DefaultDatabaseShould>("adds a type, reads the default Database, adds a second type, then stores one of each",
+                () => this,
+                _ => WithDataRoot(root =>
+                {
+                    DaoRepository repository = NewRepository();
+                    repository.AddType(typeof(DefaultDatabaseThingA));
+                    string file = DatabaseFile(repository);
+                    string schemaAtRead = repository.SchemaName;
+                    repository.AddType(typeof(DefaultDatabaseThingB));
+                    DefaultDatabaseThingA? a = repository.Create(new DefaultDatabaseThingA { Name = "a" });
+                    DefaultDatabaseThingB? b = repository.Create(new DefaultDatabaseThingB { Title = "b" });
+                    return new LateTypeOutcome(schemaAtRead, repository.SchemaName, file, DatabaseFile(repository), a?.Id ?? 0, b is null);
+                }))
+                .TheTest
+                .ShouldPass<LateTypeOutcome>((because, outcome) =>
+                {
+                    because.ItsTrue($"the schema name stays the one fixed at the read ({outcome.SchemaAtRead})", outcome.SchemaAtRead == outcome.SchemaAfter);
+                    because.ItsTrue("and so does the database file", string.Equals(outcome.FileAtRead, outcome.FileAfter, StringComparison.OrdinalIgnoreCase));
+                    because.ItsTrue($"a type added before the read is stored ({outcome.AId})", outcome.AId > 0);
+                    because.ItsTrue("a type added after it is not (documented; bam.data.repositories#36)", outcome.BRefused);
+                })
+                .SoBeHappy()
+                .UnlessItFailed();
+        }
+
+        [UnitTest]
         public void NeverReplaceAnExplicitDatabase()
         {
             When.A<DefaultDatabaseShould>("sets a database, adds types and reads it again; then sets null and reads again",
@@ -248,6 +276,8 @@ namespace Bam.Data.Repositories.Tests
 
         private sealed record OrderOutcome(string CreateFirstFile, string RetrieveFirstFile, string OtherRetrieveFirstFile, string ReadFirstFile,
             ulong CreatedId, int Seen);
+
+        private sealed record LateTypeOutcome(string SchemaAtRead, string SchemaAfter, string FileAtRead, string FileAfter, ulong AId, bool BRefused);
 
         private sealed record ExplicitOutcome(bool Kept, bool RootUntouched, bool ResetIsDefault, string ResetFile, string Root);
     }
