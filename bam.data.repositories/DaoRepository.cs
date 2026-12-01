@@ -23,7 +23,6 @@ namespace Bam.Data.Repositories
     {
 	    protected DaoRepository()
 	    {
-		    Database = DataSourceProvider.Current.GetSysDatabaseFor(this);
 		    SchemaProvider = new SchemaProvider();
 		    TypeToDaoGenerator = null!;
 	    }
@@ -45,19 +44,19 @@ namespace Bam.Data.Repositories
             this.WrapByDefault = true;
             this.WarningsAsErrors = true;
 
-            // The default sys database is picked here, from the schema name as it stands before any type is added: the
-            // name of the empty type set. So every DaoRepository left on its default database shares one SQLite file per
-            // process, though each now gets its own DAO assembly (bam.data.repositories#25). Making the default database
-            // follow the final schema name is tracked separately (bam.data.repositories#28). Set Database explicitly for
-            // a database of your own.
-            this.Database = DataSourceProvider.Current.GetSysDatabaseFor(this);
+            // No default database is made here: Database picks one on first read, so a caller that sets its own never
+            // touches BAM_HOME (bam.data.repositories#33), and the default follows the final schema name (#28).
             this.Logger = Log.Default!;
         }
 
         public DaoRepository(ISchemaProvider schemaProvider, IDaoGenerator daoGenerator, IWrapperGenerator wrapperGenerator, IDatabase? database, ILogger? logger)
             : this(schemaProvider, daoGenerator, wrapperGenerator)
         {
-            this.Database = database ?? DataSourceProvider.Current.GetSysDatabaseFor(this);
+            if (database != null)
+            {
+                this.Database = database;
+            }
+
             this.Logger = logger ?? Log.Default;
             this.Subscribe(Logger!);
         }
@@ -209,7 +208,39 @@ namespace Bam.Data.Repositories
             }
         }
 
-		public IDatabase Database { get; set; }
+		private IDatabase? _database;
+
+		/// <summary>
+		/// The database this repository reads and writes. When none has been set, the first read picks the default sys
+		/// database (<see cref="DataSourceProvider.GetSysDatabaseFor(object)"/>), named for this repository's type and its
+		/// <see cref="SchemaName"/> at that moment. That is normally when the repository is first initialized or used,
+		/// after its types are registered, so repositories with different type sets get different files
+		/// (bam.data.repositories#28). Nothing is created under <c>BAM_HOME</c> until then, so a database set right after
+		/// construction is the only one ever made (bam.data.repositories#33). An explicitly set database is never
+		/// replaced; setting null goes back to the default, picked again on the next read.
+		/// </summary>
+		/// <remarks>
+		/// Before bam.data.repositories#28 the default was picked in the constructor: from the empty type set's schema name
+		/// for a repository built with a generator (one file shared by every such repository in the process), and from the
+		/// type name alone for a generated schema repository. Data stored in those files is not moved; set
+		/// <see cref="Database"/> to the old file to keep using it.
+		/// </remarks>
+		public IDatabase Database
+		{
+			get
+			{
+				IDatabase? database = _database;
+				if (database != null)
+				{
+					return database;
+				}
+
+				// Two first reads at once may each build the default; only one is kept, and both name the same file.
+				Interlocked.CompareExchange(ref _database, DataSourceProvider.Current.GetSysDatabaseFor(this), null);
+				return _database!;
+			}
+			set => _database = value;
+		}
 
 		[Verbosity(VerbosityLevel.Information)]
 		public event EventHandler GenerateDaoAssemblySucceeded = null!;
