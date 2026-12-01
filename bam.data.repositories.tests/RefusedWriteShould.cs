@@ -20,7 +20,7 @@ namespace Bam.Data.Repositories.Tests
         [UnitTest]
         public void ReportARefusedInsertAndUpdate()
         {
-            When.A<DaoRepository>("stores a row, then writes again after the database has lost the table",
+            When.A<DaoRepository>("stores two rows under a unique index on Name, then inserts a duplicate and updates the second row to a duplicate",
                 () => NewSqliteRepository(),
                 repository =>
                 {
@@ -28,20 +28,26 @@ namespace Bam.Data.Repositories.Tests
                     {
                         repository.AddType(typeof(RefusedThing));
                         RefusedThing? stored = repository.Create(new RefusedThing { Name = "first" });
+                        // The table exists now; make the database refuse a duplicate Name. The table stays, so both refusals
+                        // below come from the DAO's Save, not from a missing table.
+                        repository.Database.ExecuteSql("CREATE UNIQUE INDEX UX_RefusedThing_Name ON RefusedThing(Name)");
+                        RefusedThing? other = repository.Create(new RefusedThing { Name = "other" });
                         Exception? beforeRefusal = repository.LastException;
 
-                        // Make the database refuse every later write to this table.
-                        repository.Database.ExecuteSql("DROP TABLE RefusedThing");
-
-                        RefusedThing? refusedCreate = repository.Create(new RefusedThing { Name = "second" });
+                        RefusedThing? refusedCreate = repository.Create(new RefusedThing { Name = "first" });
                         string? createError = repository.LastException?.Message;
                         string? createErrorType = repository.LastException?.GetType().Name;
 
-                        stored!.Name = "renamed";
-                        RefusedThing? refusedUpdate = repository.Update(stored);
+                        // Loading the row by id succeeds; only the save is refused.
+                        other!.Name = "first";
+                        RefusedThing? refusedUpdate = repository.Update(other);
                         string? updateError = repository.LastException?.Message;
+                        string? updateErrorType = repository.LastException?.GetType().Name;
 
-                        return new RefusedWriteOutcome(stored.Id, beforeRefusal?.Message, refusedCreate is null, createError, createErrorType, refusedUpdate is null, updateError);
+                        int stillStored = repository.Query<RefusedThing>(t => t.Name == "first").Count();
+
+                        return new RefusedWriteOutcome(stored!.Id, other.Id, beforeRefusal?.Message, refusedCreate is null, createError, createErrorType,
+                            refusedUpdate is null, updateError, updateErrorType, stillStored);
                     }
                     finally
                     {
@@ -51,11 +57,14 @@ namespace Bam.Data.Repositories.Tests
                 .TheTest
                 .ShouldPass<RefusedWriteOutcome>((because, outcome) =>
                 {
-                    because.ItsTrue($"the first row was stored ({outcome.StoredId}) without error: {outcome.BeforeRefusal}", outcome.StoredId > 0 && outcome.BeforeRefusal == null);
-                    because.ItsTrue("a refused insert returns null instead of the POCO", outcome.CreateReturnedNull);
-                    because.ItsTrue($"and records the database's own error, not the reflection wrapper ({outcome.CreateErrorType}: {outcome.CreateError})",
-                        outcome.CreateError != null && outcome.CreateError.Contains("RefusedThing") && outcome.CreateErrorType != "TargetInvocationException");
-                    because.ItsTrue($"a refused update returns null and records the database's error too ({outcome.UpdateError})", outcome.UpdateReturnedNull && outcome.UpdateError != null && outcome.UpdateError.Contains("RefusedThing"));
+                    because.ItsTrue($"both rows were stored ({outcome.StoredId}, {outcome.OtherId}) without error: {outcome.BeforeRefusal}",
+                        outcome.StoredId > 0 && outcome.OtherId > 0 && outcome.BeforeRefusal == null);
+                    because.ItsTrue("a duplicate insert returns null instead of the POCO", outcome.CreateReturnedNull);
+                    because.ItsTrue($"and records the database's unique-constraint error, not the reflection wrapper ({outcome.CreateErrorType}: {outcome.CreateError})",
+                        outcome.CreateError != null && outcome.CreateError.Contains("UNIQUE") && outcome.CreateErrorType != "TargetInvocationException");
+                    because.ItsTrue($"an update to a duplicate returns null with the same kind of error ({outcome.UpdateErrorType}: {outcome.UpdateError})",
+                        outcome.UpdateReturnedNull && outcome.UpdateError != null && outcome.UpdateError.Contains("UNIQUE") && outcome.UpdateErrorType != "TargetInvocationException");
+                    because.ItsTrue($"and only the original row holds the name ({outcome.StillStored})", outcome.StillStored == 1);
                 })
                 .SoBeHappy()
                 .UnlessItFailed();
@@ -93,7 +102,8 @@ namespace Bam.Data.Repositories.Tests
             }
         }
 
-        private sealed record RefusedWriteOutcome(ulong StoredId, string? BeforeRefusal, bool CreateReturnedNull, string? CreateError, string? CreateErrorType, bool UpdateReturnedNull, string? UpdateError);
+        private sealed record RefusedWriteOutcome(ulong StoredId, ulong OtherId, string? BeforeRefusal, bool CreateReturnedNull, string? CreateError, string? CreateErrorType,
+            bool UpdateReturnedNull, string? UpdateError, string? UpdateErrorType, int StillStored);
     }
 
     public class RefusedThing

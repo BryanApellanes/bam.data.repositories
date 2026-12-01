@@ -411,6 +411,14 @@ namespace Bam.Data.Repositories
             return Create(toCreate.GetType(), toCreate);
         }
 
+        /// <summary>
+        /// Create the specified object instance as the specified type.
+        /// </summary>
+        /// <param name="type">The type.</param>
+        /// <param name="toCreate">The object instance to create.</param>
+        /// <returns>A wrapped copy of the stored instance, or null when the write fails or the database refuses it; see
+        /// <c>LastException</c> for the database's error. A two-pass save (a POCO with child or xref collections) commits the row before saving the collections, so a null
+        /// result can follow a partial write when the second pass is refused (bam.data.repositories#32).</returns>
         public override object Create(Type type, object toCreate)
 		{
 			try
@@ -670,7 +678,9 @@ namespace Bam.Data.Repositories
         /// </summary>
         /// <param name="type">The type.</param>
         /// <param name="toUpdate">The object instance to update.</param>
-        /// <returns>A wrapped copy of the specified objec instance, or null in the case of an exception.  See `LastException` to determine what exception occurred.</returns>
+        /// <returns>A wrapped copy of the specified object instance, or null when the write fails or the database refuses it; see
+        /// <c>LastException</c> for the database's error. A two-pass save (a POCO with child or xref collections) commits the row before saving the collections, so a null
+        /// result can follow a partial write when the second pass is refused (bam.data.repositories#32).</returns>
         public override object Update(Type type, object toUpdate)
 		{
 			try
