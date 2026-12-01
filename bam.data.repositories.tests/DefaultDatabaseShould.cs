@@ -80,8 +80,49 @@ namespace Bam.Data.Repositories.Tests
                     because.ItsTrue($"different type sets get different files ({outcome.FirstFile} vs {outcome.SecondFile})", !string.Equals(outcome.FirstFile, outcome.SecondFile, StringComparison.OrdinalIgnoreCase));
                     because.ItsTrue($"each named for the final schema name ({outcome.FirstSchema})", Path.GetFileName(outcome.FirstFile).Contains(outcome.FirstSchema, StringComparison.Ordinal)
                         && Path.GetFileName(outcome.SecondFile).Contains(outcome.SecondSchema, StringComparison.Ordinal));
-                    because.ItsTrue($"a generated-style repository's default carries the schema name its constructor set ({outcome.GeneratedFile})",
-                        Path.GetFileName(outcome.GeneratedFile).Contains("_GeneratedStyle", StringComparison.Ordinal));
+                    because.ItsTrue($"a generated-style repository keeps the default named for its type alone ({outcome.GeneratedFile})",
+                        Path.GetFileNameWithoutExtension(outcome.GeneratedFile) == typeof(GeneratedStyleRepository).FullName);
+                })
+                .SoBeHappy()
+                .UnlessItFailed();
+        }
+
+        [UnitTest]
+        public void PickTheSameDefaultWhicheverMethodRunsFirst()
+        {
+            When.A<DefaultDatabaseShould>("starts repositories with RetrieveAll and with Create, on the same and on different type sets",
+                () => this,
+                _ => WithDataRoot(root =>
+                {
+                    DaoRepository createFirst = NewRepository();
+                    createFirst.AddType(typeof(DefaultDatabaseThingA));
+                    DefaultDatabaseThingA? a = createFirst.Create(new DefaultDatabaseThingA { Name = "a" });
+
+                    DaoRepository retrieveFirst = NewRepository();
+                    retrieveFirst.AddType(typeof(DefaultDatabaseThingA));
+                    int seen = retrieveFirst.RetrieveAll(typeof(DefaultDatabaseThingA)).Count();
+
+                    DaoRepository otherRetrieveFirst = NewRepository();
+                    otherRetrieveFirst.AddType(typeof(DefaultDatabaseThingB));
+                    otherRetrieveFirst.RetrieveAll(typeof(DefaultDatabaseThingB)).Count();
+
+                    DaoRepository readFirst = NewRepository();
+                    readFirst.AddType(typeof(DefaultDatabaseThingB));
+                    string readFirstFile = DatabaseFile(readFirst);
+
+                    return new OrderOutcome(DatabaseFile(createFirst), DatabaseFile(retrieveFirst), DatabaseFile(otherRetrieveFirst),
+                        readFirstFile, a?.Id ?? 0, seen);
+                }))
+                .TheTest
+                .ShouldPass<OrderOutcome>((because, outcome) =>
+                {
+                    because.ItsTrue($"RetrieveAll first picks the same file as Create first ({outcome.RetrieveFirstFile} vs {outcome.CreateFirstFile})",
+                        string.Equals(outcome.RetrieveFirstFile, outcome.CreateFirstFile, StringComparison.OrdinalIgnoreCase));
+                    because.ItsTrue($"and so sees the row Create stored ({outcome.Seen})", outcome.CreatedId > 0 && outcome.Seen == 1);
+                    because.ItsTrue($"another type set read first gets another file ({outcome.OtherRetrieveFirstFile})",
+                        !string.Equals(outcome.OtherRetrieveFirstFile, outcome.CreateFirstFile, StringComparison.OrdinalIgnoreCase));
+                    because.ItsTrue($"reading Database itself after AddType picks the same file as the type set's first use ({outcome.ReadFirstFile})",
+                        string.Equals(outcome.ReadFirstFile, outcome.OtherRetrieveFirstFile, StringComparison.OrdinalIgnoreCase));
                 })
                 .SoBeHappy()
                 .UnlessItFailed();
@@ -101,7 +142,7 @@ namespace Bam.Data.Repositories.Tests
                     repository.AddType(typeof(DefaultDatabaseThingB));
                     bool kept = ReferenceEquals(repository.Database, own);
                     bool rootUntouched = !Directory.Exists(root);
-                    repository.Database = null!;
+                    repository.Database = null;
                     IDatabase reset = repository.Database;
                     return new ExplicitOutcome(kept, rootUntouched, reset is not null && !ReferenceEquals(reset, own), DatabaseFile(repository), Path.GetFullPath(root));
                 }))
@@ -117,12 +158,13 @@ namespace Bam.Data.Repositories.Tests
         }
 
         /// <summary>
-        /// Runs the action with DataSourceProvider.Current's data root pointed at a folder that doesn't exist yet, and puts
-        /// the root back afterwards.
+        /// Runs the action with DataSourceProvider.Current's data root pointed at a folder that doesn't exist yet, then puts
+        /// the root back and removes what the test made. The data root is process-wide, so these tests rely on bamtest
+        /// running tests one at a time.
         /// </summary>
         private static T WithDataRoot<T>(Func<string, T> action)
         {
-            string root = Path.Combine(Path.GetTempPath(), "bam_data_repositories_tests", "data_root_" + Guid.NewGuid().ToString("N"));
+            string root = Path.Combine(TestRoot, "data_root_" + Guid.NewGuid().ToString("N"));
             string previous = DataSourceProvider.Current.DataRootDirectory;
             DataSourceProvider.Current.DataRootDirectory = root;
             try
@@ -132,6 +174,37 @@ namespace Bam.Data.Repositories.Tests
             finally
             {
                 DataSourceProvider.Current.DataRootDirectory = previous;
+                DeleteQuietly(root);
+                foreach (string directory in OwnDirectories)
+                {
+                    DeleteQuietly(directory);
+                }
+
+                OwnDirectories.Clear();
+            }
+        }
+
+        private static readonly string TestRoot = Path.Combine(Path.GetTempPath(), "bam_data_repositories_tests");
+
+        private static readonly List<string> OwnDirectories = new List<string>();
+
+        /// <summary>
+        /// Best effort: a pooled SQLite connection can still hold a file open, and a leftover temp folder fails nothing.
+        /// </summary>
+        private static void DeleteQuietly(string directory)
+        {
+            try
+            {
+                if (Directory.Exists(directory))
+                {
+                    Directory.Delete(directory, true);
+                }
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
             }
         }
 
@@ -152,8 +225,9 @@ namespace Bam.Data.Repositories.Tests
 
         private static string NewTempDirectory()
         {
-            string directory = Path.Combine(Path.GetTempPath(), "bam_data_repositories_tests", Guid.NewGuid().ToString("N"));
+            string directory = Path.Combine(TestRoot, Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(directory);
+            OwnDirectories.Add(directory);
             return directory;
         }
 
@@ -171,6 +245,9 @@ namespace Bam.Data.Repositories.Tests
 
         private sealed record DefaultOutcome(bool CreatedBeforeUse, string FirstFile, string SecondFile, string GeneratedFile, string FirstSchema, string SecondSchema,
             ulong FirstId, ulong SecondId, string? Error, string Root);
+
+        private sealed record OrderOutcome(string CreateFirstFile, string RetrieveFirstFile, string OtherRetrieveFirstFile, string ReadFirstFile,
+            ulong CreatedId, int Seen);
 
         private sealed record ExplicitOutcome(bool Kept, bool RootUntouched, bool ResetIsDefault, string ResetFile, string Root);
     }
