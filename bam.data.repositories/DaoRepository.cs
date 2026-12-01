@@ -45,6 +45,11 @@ namespace Bam.Data.Repositories
             this.WrapByDefault = true;
             this.WarningsAsErrors = true;
 
+            // The default sys database is picked here, from the schema name as it stands before any type is added: the
+            // name of the empty type set. So every DaoRepository left on its default database shares one SQLite file per
+            // process, though each now gets its own DAO assembly (bam.data.repositories#25). Making the default database
+            // follow the final schema name is tracked separately (bam.data.repositories#28). Set Database explicitly for
+            // a database of your own.
             this.Database = DataSourceProvider.Current.GetSysDatabaseFor(this);
             this.Logger = Log.Default!;
         }

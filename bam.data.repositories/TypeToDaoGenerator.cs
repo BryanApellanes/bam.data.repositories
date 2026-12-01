@@ -181,6 +181,7 @@ namespace Bam.Data.Repositories
             {
                 _schemaName = value;
                 _schemaNameSet = !string.IsNullOrEmpty(value);
+                ResetSchemaDefinition();
             }
         }
 
@@ -217,9 +218,13 @@ namespace Bam.Data.Repositories
             AddAdditionalReferenceAssemblies(new TypeInheritanceDescriptor(type));
             CustomAttributeTypeDescriptor attrs = new CustomAttributeTypeDescriptor(type);
             attrs.AttributeTypes.Each(attrType => AddAdditionalReferenceAssemblies(new TypeInheritanceDescriptor(attrType)));
-            if (_types.Add(type) && !_schemaNameSet)
+            if (_types.Add(type))
             {
-                _schemaName = null!;
+                if (!_schemaNameSet)
+                {
+                    _schemaName = null!;
+                }
+                ResetSchemaDefinition();
             }
         }
 
@@ -304,6 +309,18 @@ namespace Bam.Data.Repositories
 
         DaoSchemaDefinitionCreateResult _schemaDefinitionCreateResult = null!;
         object _schemaDefinitionCreateResultLock = new object();
+
+        /// <summary>
+        /// Drops the cached schema definition so the next read is built from the current types and name. Called whenever
+        /// either changes, so the definition's name never disagrees with <see cref="SchemaName"/>.
+        /// </summary>
+        private void ResetSchemaDefinition()
+        {
+            lock (_schemaDefinitionCreateResultLock)
+            {
+                _schemaDefinitionCreateResult = null!;
+            }
+        }
         public DaoSchemaDefinitionCreateResult DaoSchemaDefinitionCreateResult
         {
             get
