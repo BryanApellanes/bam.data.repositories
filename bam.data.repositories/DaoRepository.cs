@@ -3,6 +3,7 @@
 */
 
 using System.Collections;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using System.Reflection;
 using Bam.Data.Schema;
@@ -23,7 +24,9 @@ namespace Bam.Data.Repositories
     {
 	    protected DaoRepository()
 	    {
-		    Database = DataSourceProvider.Current.GetSysDatabaseFor(this);
+		    // A generated schema repository (this constructor) has always defaulted to a file named for its type alone,
+		    // and deployed hosts keep data there (bam.protocol's session and profile stores), so that name is kept.
+		    _typeNamedDefaultDatabase = GetType().FullName;
 		    SchemaProvider = new SchemaProvider();
 		    TypeToDaoGenerator = null!;
 	    }
@@ -45,19 +48,19 @@ namespace Bam.Data.Repositories
             this.WrapByDefault = true;
             this.WarningsAsErrors = true;
 
-            // The default sys database is picked here, from the schema name as it stands before any type is added: the
-            // name of the empty type set. So every DaoRepository left on its default database shares one SQLite file per
-            // process, though each now gets its own DAO assembly (bam.data.repositories#25). Making the default database
-            // follow the final schema name is tracked separately (bam.data.repositories#28). Set Database explicitly for
-            // a database of your own.
-            this.Database = DataSourceProvider.Current.GetSysDatabaseFor(this);
+            // No default database is made here: Database picks one on first read, so a caller that sets its own never
+            // touches BAM_HOME (bam.data.repositories#33), and the default follows the final schema name (#28).
             this.Logger = Log.Default!;
         }
 
         public DaoRepository(ISchemaProvider schemaProvider, IDaoGenerator daoGenerator, IWrapperGenerator wrapperGenerator, IDatabase? database, ILogger? logger)
             : this(schemaProvider, daoGenerator, wrapperGenerator)
         {
-            this.Database = database ?? DataSourceProvider.Current.GetSysDatabaseFor(this);
+            if (database is not null)
+            {
+                this.Database = database;
+            }
+
             this.Logger = logger ?? Log.Default;
             this.Subscribe(Logger!);
         }
@@ -209,7 +212,66 @@ namespace Bam.Data.Repositories
             }
         }
 
-		public IDatabase Database { get; set; }
+		private IDatabase? _database;
+		private readonly string? _typeNamedDefaultDatabase;
+
+		/// <summary>
+		/// The database this repository reads and writes. When none has been set, the first read picks the default sys
+		/// database. Nothing is created under <c>BAM_HOME</c> until then, so a database set right after construction is
+		/// the only one ever made (bam.data.repositories#33). An explicitly set database is never replaced; setting null
+		/// goes back to the default, picked again on the next read.
+		/// <para>
+		/// For a repository built with a generator, the default is named for this repository's type and the schema name of
+		/// its registered types (<see cref="DataSourceProvider.GetSysDatabaseFor(object)"/>). The first read registers the
+		/// types added so far, as <see cref="Initialize"/> does, so the name doesn't depend on which method runs first, and
+		/// repositories with different type sets get different files (bam.data.repositories#28). Only a read before any
+		/// type is added falls back to the empty type set's name. A generated schema repository (the parameterless
+		/// constructor) keeps the file named for its type alone, as before.
+		/// </para>
+		/// <para>
+		/// Because that first read registers the types, it closes the type set just as the first operation does: add every
+		/// type before reading <see cref="Database"/>. A type added afterwards is not generated, and <see cref="AddType(Type)"/>
+		/// logs a warning (bam.data.repositories#36).
+		/// </para>
+		/// </summary>
+		/// <remarks>
+		/// Before bam.data.repositories#28 a repository built with a generator defaulted to the empty type set's file, one
+		/// file shared by every such repository in the process. Data stored there is not moved; set <see cref="Database"/>
+		/// to that file to keep using it.
+		/// </remarks>
+		[AllowNull]
+		public IDatabase Database
+		{
+			get
+			{
+				IDatabase? database = _database;
+				if (database is not null)
+				{
+					return database;
+				}
+
+				// Two first reads at once may each build the default; only one is kept, and both name the same file.
+				Interlocked.CompareExchange(ref _database, CreateDefaultDatabase(), null);
+				return _database!;
+			}
+			set => _database = value;
+		}
+
+		private IDatabase CreateDefaultDatabase()
+		{
+			if (_typeNamedDefaultDatabase is not null)
+			{
+				return DataSourceProvider.Current.GetSysDatabase(_typeNamedDefaultDatabase);
+			}
+
+			if (TypeToDaoGenerator is not null && StorableTypes.Any())
+			{
+				// Not the virtual Initialize: an override may read Database (DaoInheritanceRepository does).
+				RegisterStorableTypes();
+			}
+
+			return DataSourceProvider.Current.GetSysDatabaseFor(this);
+		}
 
 		[Verbosity(VerbosityLevel.Information)]
 		public event EventHandler GenerateDaoAssemblySucceeded = null!;
@@ -334,14 +396,31 @@ namespace Bam.Data.Repositories
                         {
                             throw new InvalidOperationException("No types were specified.  Call AddType for each type to store.");
                         }
-                        _isInitialized = true;
-                        if (TypeToDaoGenerator != null)
-                        {
-	                        TypeToDaoGenerator.AddTypes(StorableTypes);
-                        }
+                        RegisterStorableTypes();
                     }
                 }
             }
+		}
+
+		/// <summary>
+		/// Hands the types added so far to the DAO generator, once. The part of <see cref="Initialize"/> that fixes the
+		/// schema name; callers have checked that there is at least one type.
+		/// </summary>
+		private void RegisterStorableTypes()
+		{
+			lock (_initLock)
+			{
+				if (_isInitialized)
+				{
+					return;
+				}
+
+				_isInitialized = true;
+				if (TypeToDaoGenerator != null)
+				{
+					TypeToDaoGenerator.AddTypes(StorableTypes);
+				}
+			}
 		}
 
         public void AddReferenceAssemblies(params Assembly[] assemblies)
@@ -386,6 +465,13 @@ namespace Bam.Data.Repositories
                 SetDaoNamespace(type);
             }
 			base.AddType(type);
+            if (_isInitialized && TypeToDaoGenerator != null && !TypeToDaoGenerator.Types.Contains(type))
+            {
+                // The generator took its types when they were registered (Initialize, or the first read of a default
+                // Database); a later type never reaches it (bam.data.repositories#36).
+                Logger?.Warning("{0} was added after this repository's types were registered, so no DAO will be generated for it. Add every type before the first operation or the first read of Database.", type.FullName!);
+            }
+
             if (NullifyDaoAssemblyOnAddType)
             {
                 _daoAssembly = null;
