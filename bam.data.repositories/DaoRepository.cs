@@ -411,6 +411,14 @@ namespace Bam.Data.Repositories
             return Create(toCreate.GetType(), toCreate);
         }
 
+        /// <summary>
+        /// Create the specified object instance as the specified type.
+        /// </summary>
+        /// <param name="type">The type.</param>
+        /// <param name="toCreate">The object instance to create.</param>
+        /// <returns>A wrapped copy of the stored instance, or null when the write fails or the database refuses it; see
+        /// <c>LastException</c> for the database's error. A two-pass save (a POCO with child or xref collections) commits the row before saving the collections, so a null
+        /// result can follow a partial write when the second pass is refused (bam.data.repositories#32).</returns>
         public override object Create(Type type, object toCreate)
 		{
 			try
@@ -424,8 +432,8 @@ namespace Bam.Data.Repositories
 			}
 			catch (Exception ex)
 			{
-				LastException = ex;
-				OnCreateFailed(new RepositoryEventArgs(ex));
+				LastException = Unwrap(ex);
+				OnCreateFailed(new RepositoryEventArgs(LastException));
 				return null!;
 			}
 		}
@@ -670,7 +678,9 @@ namespace Bam.Data.Repositories
         /// </summary>
         /// <param name="type">The type.</param>
         /// <param name="toUpdate">The object instance to update.</param>
-        /// <returns>A wrapped copy of the specified objec instance, or null in the case of an exception.  See `LastException` to determine what exception occurred.</returns>
+        /// <returns>A wrapped copy of the specified object instance, or null when the write fails or the database refuses it; see
+        /// <c>LastException</c> for the database's error. A two-pass save (a POCO with child or xref collections) commits the row before saving the collections, so a null
+        /// result can follow a partial write when the second pass is refused (bam.data.repositories#32).</returns>
         public override object Update(Type type, object toUpdate)
 		{
 			try
@@ -681,8 +691,8 @@ namespace Bam.Data.Repositories
 			}
 			catch (Exception ex)
 			{
-				LastException = ex;
-				OnUpdateFailed(new RepositoryEventArgs(ex));
+				LastException = Unwrap(ex);
+				OnUpdateFailed(new RepositoryEventArgs(LastException));
 				return null!;
 			}
 		}
@@ -1775,6 +1785,22 @@ namespace Bam.Data.Repositories
             }
         }
 
+        /// <summary>
+        /// The exception a caller should see: the inner exception of a <see cref="TargetInvocationException"/> (the generated
+        /// DAO's methods are called by reflection), otherwise the exception itself.
+        /// </summary>
+        private static Exception Unwrap(Exception ex)
+        {
+            return ex is TargetInvocationException && ex.InnerException != null ? ex.InnerException : ex;
+        }
+
+        /// <summary>
+        /// Logs the exception and rethrows it. A reflective <c>Save</c> wraps the database's exception in a
+        /// <see cref="TargetInvocationException"/>; the inner exception is rethrown with its original stack trace, so callers
+        /// (<see cref="Create(Type, object)"/>, <see cref="Update(Type, object)"/>) see the database error, record it in
+        /// <c>LastException</c> and report the failure instead of returning a POCO for a row that was never stored
+        /// (bam.data.repositories#26).
+        /// </summary>
         private static void LogAndThrow(Exception ex, ILogger logger)
         {
             logger = logger ?? Log.Default!;
@@ -1782,12 +1808,17 @@ namespace Bam.Data.Repositories
             string innerMessage = "NA";
             string signature = "ExceptionMessage::{0}::InnerExceptionMessage::{1}";
             Exception e = ex;
-            if(ex.InnerException != null)
+            if(ex is TargetInvocationException && ex.InnerException != null)
             {
                 e = ex.InnerException;
                 innerMessage = ex.InnerException.Message;
             }
+            else if (ex.InnerException != null)
+            {
+                innerMessage = ex.InnerException.Message;
+            }
             logger!.AddEntry(signature, e, message, innerMessage);
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e).Throw();
         }
     }
 }
