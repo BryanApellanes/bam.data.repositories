@@ -424,8 +424,8 @@ namespace Bam.Data.Repositories
 			}
 			catch (Exception ex)
 			{
-				LastException = ex;
-				OnCreateFailed(new RepositoryEventArgs(ex));
+				LastException = Unwrap(ex);
+				OnCreateFailed(new RepositoryEventArgs(LastException));
 				return null!;
 			}
 		}
@@ -681,8 +681,8 @@ namespace Bam.Data.Repositories
 			}
 			catch (Exception ex)
 			{
-				LastException = ex;
-				OnUpdateFailed(new RepositoryEventArgs(ex));
+				LastException = Unwrap(ex);
+				OnUpdateFailed(new RepositoryEventArgs(LastException));
 				return null!;
 			}
 		}
@@ -1775,6 +1775,22 @@ namespace Bam.Data.Repositories
             }
         }
 
+        /// <summary>
+        /// The exception a caller should see: the inner exception of a <see cref="TargetInvocationException"/> (the generated
+        /// DAO's methods are called by reflection), otherwise the exception itself.
+        /// </summary>
+        private static Exception Unwrap(Exception ex)
+        {
+            return ex is TargetInvocationException && ex.InnerException != null ? ex.InnerException : ex;
+        }
+
+        /// <summary>
+        /// Logs the exception and rethrows it. A reflective <c>Save</c> wraps the database's exception in a
+        /// <see cref="TargetInvocationException"/>; the inner exception is rethrown with its original stack trace, so callers
+        /// (<see cref="Create(Type, object)"/>, <see cref="Update(Type, object)"/>) see the database error, record it in
+        /// <c>LastException</c> and report the failure instead of returning a POCO for a row that was never stored
+        /// (bam.data.repositories#26).
+        /// </summary>
         private static void LogAndThrow(Exception ex, ILogger logger)
         {
             logger = logger ?? Log.Default!;
@@ -1782,12 +1798,17 @@ namespace Bam.Data.Repositories
             string innerMessage = "NA";
             string signature = "ExceptionMessage::{0}::InnerExceptionMessage::{1}";
             Exception e = ex;
-            if(ex.InnerException != null)
+            if(ex is TargetInvocationException && ex.InnerException != null)
             {
                 e = ex.InnerException;
                 innerMessage = ex.InnerException.Message;
             }
+            else if (ex.InnerException != null)
+            {
+                innerMessage = ex.InnerException.Message;
+            }
             logger!.AddEntry(signature, e, message, innerMessage);
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e).Throw();
         }
     }
 }
