@@ -150,10 +150,26 @@ namespace Bam.Data.Repositories
         }
 
         string _schemaName = null!;
+        bool _schemaNameSet;
+
+        /// <summary>
+        /// The schema name. Unless set explicitly, it is derived from the hash of the registered types and follows them:
+        /// <see cref="AddType"/> invalidates it, so a name read before any type was added (as <c>DaoRepository</c>'s
+        /// constructor does) never sticks to the empty set and makes unrelated repositories share one DAO assembly
+        /// (bam.data.repositories#25).
+        /// </summary>
         public string SchemaName
         {
             get
             {
+                if (_schemaNameSet)
+                {
+                    return _schemaName;
+                }
+                if (_types.Count == 0)
+                {
+                    return $"_{_types.ToInfoHash()}_Dao";
+                }
                 if (string.IsNullOrEmpty(_schemaName))
                 {
                     _schemaName = $"_{_types.ToInfoHash()}_Dao";
@@ -161,7 +177,12 @@ namespace Bam.Data.Repositories
 
                 return _schemaName;
             }
-            set => _schemaName = value;
+            set
+            {
+                _schemaName = value;
+                _schemaNameSet = !string.IsNullOrEmpty(value);
+                ResetSchemaDefinition();
+            }
         }
 
         HashSet<Type> _types;
@@ -197,7 +218,14 @@ namespace Bam.Data.Repositories
             AddAdditionalReferenceAssemblies(new TypeInheritanceDescriptor(type));
             CustomAttributeTypeDescriptor attrs = new CustomAttributeTypeDescriptor(type);
             attrs.AttributeTypes.Each(attrType => AddAdditionalReferenceAssemblies(new TypeInheritanceDescriptor(attrType)));
-            _types.Add(type);
+            if (_types.Add(type))
+            {
+                if (!_schemaNameSet)
+                {
+                    _schemaName = null!;
+                }
+                ResetSchemaDefinition();
+            }
         }
 
         public void AddReferenceAssembly(Assembly assembly)
@@ -281,6 +309,18 @@ namespace Bam.Data.Repositories
 
         DaoSchemaDefinitionCreateResult _schemaDefinitionCreateResult = null!;
         object _schemaDefinitionCreateResultLock = new object();
+
+        /// <summary>
+        /// Drops the cached schema definition so the next read is built from the current types and name. Called whenever
+        /// either changes, so the definition's name never disagrees with <see cref="SchemaName"/>.
+        /// </summary>
+        private void ResetSchemaDefinition()
+        {
+            lock (_schemaDefinitionCreateResultLock)
+            {
+                _schemaDefinitionCreateResult = null!;
+            }
+        }
         public DaoSchemaDefinitionCreateResult DaoSchemaDefinitionCreateResult
         {
             get
