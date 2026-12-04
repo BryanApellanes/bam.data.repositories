@@ -12,6 +12,9 @@ namespace Bam.Data.Repositories.Tests
     /// bam.data.repositories#38: what a schema committed over an existing database gains, end to end, now that
     /// <c>ExecuteSchemaScript</c> runs each statement as its own command (bam.data#35). Both tests open a second
     /// <see cref="SQLiteDatabase"/> on the same file, as a process restarting against an existing volume does.
+    /// The index test stores two types with different full names over one table, so it covers an index ensured onto a
+    /// table that already exists. It does not cover adding <c>[Index]</c> to the same type in place: the generated-DAO
+    /// cache keys on type and property names only, so that case reuses the old DAO (bam.data.repositories#40).
     /// </summary>
     [UnitTestMenu("Existing schema Should", Selector = "exs")]
     public class ExistingSchemaShould : UnitTestMenuContainer
@@ -179,7 +182,10 @@ namespace Bam.Data.Repositories.Tests.Plain
 
 namespace Bam.Data.Repositories.Tests.Indexed
 {
-    /// <summary>The same type, same table, in a later release that declares an index.</summary>
+    /// <summary>
+    /// The same table, declared by a type with a different full name that adds an index. A different full name
+    /// changes the generated-DAO cache key; the same type changed in place would not (bam.data.repositories#40).
+    /// </summary>
     public class ExistingSchemaIndexed
     {
         public ulong Id { get; set; }
