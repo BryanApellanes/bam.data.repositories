@@ -54,7 +54,10 @@ namespace Bam.Data.Repositories
         /// alike: a <see cref="DateTime"/> is its ticks, whatever its <see cref="DateTime.Kind"/>; a
         /// <see cref="DateTimeOffset"/> is its UTC ticks; a decimal drops trailing zeros. Text with ill-formed UTF-16,
         /// and values with no text form (a type that doesn't override <c>ToString</c>), are refused, so distinct
-        /// tuples give distinct hashed bytes, not only distinct strings.
+        /// tuples give distinct hashed bytes, not only distinct strings. Because a date keys on its ticks, it must read
+        /// back from the store at the precision it was keyed with: truncate date key values to the store's precision
+        /// (microseconds for PostgreSQL <c>timestamp</c>, about 3 ms for SQL Server <c>datetime</c>) before saving them,
+        /// or the stored key won't match the one recomputed from the stored value.
         /// </remarks>
         /// <param name="instance">The instance whose key values to encode.</param>
         /// <param name="compositeKeyProperties">The key property names, in key order.</param>

@@ -240,6 +240,60 @@ namespace Bam.Data.Repositories.Tests
         }
 
         [UnitTest]
+        public void StopBeforeSavingWhenTwoRowsWouldShareAKey()
+        {
+            When.A<DaoRepository>("re-keys two rows stored under stale keys whose values, 1.5m and 1.50m, now key alike",
+                NewSqliteRepository,
+                repository =>
+                {
+                    try
+                    {
+                        repository.AddType(typeof(AmountKeyedThing));
+                        AmountKeyedThing first = repository.Save(new AmountKeyedThing { Amount = 1.5m });
+                        AmountKeyedThing second = repository.Save(new AmountKeyedThing { Amount = 1.50m });
+                        foreach ((AmountKeyedThing saved, ulong staleKey) in new[] { (first, 101UL), (second, 102UL) })
+                        {
+                            AmountKeyedThing stale = repository.Retrieve<AmountKeyedThing>(saved.Uuid)!;
+                            stale.Key = staleKey;
+                            stale.CompositeKey = $"old key {staleKey}";
+                            repository.Save(stale);
+                        }
+
+                        string error = string.Empty;
+                        try
+                        {
+                            CompositeKeyMigration.Rekey<AmountKeyedThing>(repository);
+                        }
+                        catch (CompositeKeyMigrationException ex)
+                        {
+                            error = ex.Message;
+                        }
+                        DaoRepository fresh = NewRepositoryOver(repository.Database);
+                        fresh.AddType(typeof(AmountKeyedThing));
+                        AmountKeyedThing? firstAfter = fresh.Retrieve<AmountKeyedThing>(first.Uuid);
+                        AmountKeyedThing? secondAfter = fresh.Retrieve<AmountKeyedThing>(second.Uuid);
+                        return new CollisionOutcome(error, first.Uuid, second.Uuid, firstAfter?.Key, secondAfter?.Key, firstAfter?.CompositeKey,
+                            repository.RetrieveAll(typeof(AmountKeyedThing)).Count());
+                    }
+                    finally
+                    {
+                        Cleanup(repository);
+                    }
+                })
+                .TheTest
+                .ShouldPass<CollisionOutcome>((because, outcome) =>
+                {
+                    because.ItsTrue($"Rekey refuses, naming both rows ({outcome.Error})",
+                        outcome.Error.Contains("would share the key") && outcome.Error.Contains(outcome.FirstUuid) && outcome.Error.Contains(outcome.SecondUuid));
+                    because.ItsTrue($"neither row was saved: their stale keys remain ({outcome.FirstKey}, {outcome.SecondKey}, {outcome.FirstCompositeKey})",
+                        outcome.FirstKey == 101UL && outcome.SecondKey == 102UL && outcome.FirstCompositeKey == "old key 101");
+                    because.ItsTrue($"both rows are still there ({outcome.Rows})", outcome.Rows == 2);
+                })
+                .SoBeHappy()
+                .UnlessItFailed();
+        }
+
+        [UnitTest]
         public void RekeyThroughAPinnedDaoAssembly()
         {
             When.A<DaoRepository>("re-keys a stale row through a second repository pinned to the first one's generated DAO assembly",
@@ -321,6 +375,8 @@ namespace Bam.Data.Repositories.Tests
             }
         }
 
+        private sealed record CollisionOutcome(string Error, string FirstUuid, string SecondUuid, ulong? FirstKey, ulong? SecondKey, string? FirstCompositeKey, int Rows);
+
         private sealed record DateRekeyOutcome(int FirstRun, int SecondRun, bool Found, string? LastException);
 
         private sealed record PinnedRekeyOutcome(bool StillPinned, int FirstRun, int SecondRun, bool SameUuid, string? Note, string? LastException);
@@ -354,5 +410,14 @@ namespace Bam.Data.Repositories.Tests
     public class UnkeyedThing : KeyedAuditRepoData
     {
         public string? Note { get; set; }
+    }
+
+    /// <summary>
+    /// A keyed type identified by a decimal alone.
+    /// </summary>
+    public class AmountKeyedThing : KeyedAuditRepoData
+    {
+        [CompositeKey]
+        public decimal Amount { get; set; }
     }
 }
