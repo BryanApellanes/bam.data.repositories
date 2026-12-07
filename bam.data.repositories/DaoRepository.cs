@@ -1357,6 +1357,11 @@ namespace Bam.Data.Repositories
                     Meta.SetCuid(o);
                     // **
 
+                    // The parent is saved, so the child's foreign key is known now: set it before the copy, so a key
+                    // computed from it (CompositeKey, CompositeKeyId) is stored with the real parent rather than 0
+                    // (bam.data.repositories#47).
+                    SetForeignKey(fkDescriptor, o, daoInstance);
+
 					Dao dao = GetDaoType(GetBaseType(o.GetType())).Construct<Dao>();
 					dao.CopyProperties(o);
 					daoCollection.Add(dao);
@@ -1366,6 +1371,18 @@ namespace Bam.Data.Repositories
 
 			return result;
 		}
+
+        private static void SetForeignKey(ITypeFk fkDescriptor, object child, IDao parent)
+        {
+            ulong? parentId = parent.DbId;
+            PropertyInfo? foreignKey = child.GetType().GetProperty(fkDescriptor.ForeignKeyProperty.Name);
+            if (parentId == null || foreignKey == null || !foreignKey.CanWrite)
+            {
+                return;
+            }
+            Type keyType = Nullable.GetUnderlyingType(foreignKey.PropertyType) ?? foreignKey.PropertyType;
+            foreignKey.SetValue(child, Convert.ChangeType(parentId.Value, keyType));
+        }
 
         /// <summary>
         /// Set the collection values on the specified poco by copying them from the appropriate property of the specified dao.
