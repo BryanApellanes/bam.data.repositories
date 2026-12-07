@@ -89,24 +89,28 @@
                 algorithm = CompositeKeyAlgorithm;
             }
 
-            return CompositeKeyHashProvider.GetStringKeyHash(this, PropertyDelimiter, algorithm);
+            return CompositeKeyHashProvider.GetStringKeyHash(this, CompositeKeyProperties, algorithm);
         }
         
         public int GetIntKeyHash()
         {
-            return CompositeKeyHashProvider.GetIntKeyHash(this, PropertyDelimiter, CompositeKeyProperties);
+            return CompositeKeyHashProvider.GetIntKeyHash(this, CompositeKeyProperties);
         }
 
         public long GetLongKeyHash()
         {
-            return CompositeKeyHashProvider.GetLongKeyHash(this, PropertyDelimiter, CompositeKeyProperties);
+            return CompositeKeyHashProvider.GetLongKeyHash(this, CompositeKeyProperties);
         }
 
         public ulong GetULongKeyHash()
         {
-            return CompositeKeyHashProvider.GetULongKeyHash(this, PropertyDelimiter, CompositeKeyProperties);
+            return CompositeKeyHashProvider.GetULongKeyHash(this, CompositeKeyProperties);
         }
 
+        /// <summary>
+        /// No longer affects the key. The key's hash input is a canonical, length-prefixed encoding of the key values
+        /// (bam.data.repositories#22), so no delimiter is needed and none can be chosen badly.
+        /// </summary>
         protected string PropertyDelimiter { get; set; }
 
         public override int GetHashCode()

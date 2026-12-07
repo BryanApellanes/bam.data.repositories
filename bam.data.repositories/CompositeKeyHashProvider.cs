@@ -1,16 +1,24 @@
-﻿using System.Reflection;
+﻿using System.Globalization;
+using System.Reflection;
+using System.Text;
 
 namespace Bam.Data.Repositories
 {
     internal static class CompositeKeyHashProvider
     {
+        /// <summary>
+        /// The marker a null key value encodes as. A non-null value always starts with its length, a digit, so the
+        /// marker can't be mistaken for one.
+        /// </summary>
+        internal const char NullMarker = '~';
+
         public static ulong GetDeterministicId(object instance)
         {
             Args.ThrowIfNull(instance, "instance");
             string[] compositeKeyProperties = GetCompositeKeyProperties(instance.GetType());
-            return GetULongKeyHash(instance, instance.Property("PropertyDelimiter")?.ToString().Or("\r\n")!, compositeKeyProperties);
+            return GetULongKeyHash(instance, compositeKeyProperties);
         }
-        
+
         /// <summary>
         /// Gets the sorted names of the properties that make up the specified type's composite key: the properties the
         /// type (or a base below <see cref="RepoData"/>) adorns with <see cref="CompositeKeyAttribute"/>.
@@ -34,30 +42,73 @@ namespace Bam.Data.Repositories
             return props.ToArray();
         }
 
+        /// <summary>
+        /// Gets the string the composite key hashes are taken over: each key value, in the order given, encoded
+        /// so that distinct value tuples always give distinct strings (bam.data.repositories#22).
+        /// </summary>
+        /// <remarks>
+        /// A null value is <see cref="NullMarker"/>. Any other value is its invariant-culture text prefixed by that
+        /// text's length and a colon, <c>5:alpha</c>; an empty string is <c>0:</c>. Because each value says how long
+        /// it is, no character inside a value can shift where the next one starts, so <c>("a\r\nb", "c")</c> and
+        /// <c>("a", "b\r\nc")</c> differ, and <c>null</c> differs from <c>""</c>. Dates and times use the
+        /// round-trip <c>O</c> format, so the key keeps their full precision and doesn't depend on the culture.
+        /// </remarks>
+        /// <param name="instance">The instance whose key values to encode.</param>
+        /// <param name="compositeKeyProperties">The key property names, in key order.</param>
+        /// <returns>The canonical hash input.</returns>
+        public static string GetKeyHashInput(object instance, string[] compositeKeyProperties)
+        {
+            CheckArgs(instance, compositeKeyProperties);
+            StringBuilder input = new StringBuilder();
+            foreach (string property in compositeKeyProperties)
+            {
+                AppendKeyValue(input, instance.Property(property));
+            }
+            return input.ToString();
+        }
+
+        internal static void AppendKeyValue(StringBuilder input, object? value)
+        {
+            if (value is null)
+            {
+                input.Append(NullMarker);
+                return;
+            }
+
+            string text = ToInvariantText(value);
+            input.Append(text.Length.ToString(CultureInfo.InvariantCulture)).Append(':').Append(text);
+        }
+
+        private static string ToInvariantText(object value)
+        {
+            switch (value)
+            {
+                case DateTime dateTime:
+                    return dateTime.ToString("O", CultureInfo.InvariantCulture);
+                case DateTimeOffset dateTimeOffset:
+                    return dateTimeOffset.ToString("O", CultureInfo.InvariantCulture);
+                case IFormattable formattable:
+                    return formattable.ToString(null, CultureInfo.InvariantCulture);
+                default:
+                    return value.ToString() ?? string.Empty;
+            }
+        }
+
         public static string GetStringKeyHash(object instance, HashAlgorithms algorithm = HashAlgorithms.SHA256)
         {
             Args.ThrowIfNull(instance);
-            return GetStringKeyHash(instance, "\r\n", GetCompositeKeyProperties(instance.GetType()), algorithm);
-        }
-
-        public static string GetStringKeyHash(object instance, string propertyDelimiter, HashAlgorithms algorithm)
-        {
-            Args.ThrowIfNull(instance);
-            return GetStringKeyHash(instance, propertyDelimiter, GetCompositeKeyProperties(instance.GetType()),
-                algorithm);
+            return GetStringKeyHash(instance, GetCompositeKeyProperties(instance.GetType()), algorithm);
         }
 
         public static string GetStringKeyHash(object instance, Func<object, string[]> propertyNameSelector, HashAlgorithms algorithm = HashAlgorithms.SHA256)
         {
             Args.ThrowIfNull(instance);
-            return GetStringKeyHash(instance, "\r\n", propertyNameSelector(instance), algorithm);
+            return GetStringKeyHash(instance, propertyNameSelector(instance), algorithm);
         }
-        
-        public static string GetStringKeyHash(object instance, string propertyDelimiter, string[] compositeKeyProperties, HashAlgorithms algorithm)
+
+        public static string GetStringKeyHash(object instance, string[] compositeKeyProperties, HashAlgorithms algorithm)
         {
-            CheckArgs(instance, compositeKeyProperties);
-            return string.Join(propertyDelimiter, compositeKeyProperties.Select(prop => instance.Property(prop)))
-                .HashHexString(algorithm);
+            return GetKeyHashInput(instance, compositeKeyProperties).HashHexString(algorithm);
         }
 
         public static string GetStringKeyHash(object instance, string[] properties, Func<object, string[], string> instanceStringifier, HashAlgorithms algorithm = HashAlgorithms.SHA256)
@@ -65,25 +116,22 @@ namespace Bam.Data.Repositories
             CheckArgs(instance, properties);
             return instanceStringifier(instance, properties).HashHexString(algorithm);
         }
-        
-        internal static int GetIntKeyHash(object instance, string propertyDelimiter, string[] compositeKeyProperties)
+
+        internal static int GetIntKeyHash(object instance, string[] compositeKeyProperties)
         {
-            CheckArgs(instance, compositeKeyProperties);
-            return string.Join(propertyDelimiter, compositeKeyProperties.Select(prop => instance.Property(prop))).ToSha256Int();
+            return GetKeyHashInput(instance, compositeKeyProperties).ToSha256Int();
         }
 
-        internal static long GetLongKeyHash(object instance, string propertyDelimiter, string[] compositeKeyProperties)
+        internal static long GetLongKeyHash(object instance, string[] compositeKeyProperties)
         {
-            CheckArgs(instance, compositeKeyProperties);
-            return string.Join(propertyDelimiter, compositeKeyProperties.Select(prop => instance.Property(prop))).ToSha256Long();
+            return GetKeyHashInput(instance, compositeKeyProperties).ToSha256Long();
         }
 
-        internal static ulong GetULongKeyHash(object instance, string propertyDelimiter, string[] compositeKeyProperties)
+        internal static ulong GetULongKeyHash(object instance, string[] compositeKeyProperties)
         {
-            CheckArgs(instance, compositeKeyProperties);
-            return string.Join(propertyDelimiter, compositeKeyProperties.Select(prop => instance.Property(prop))).ToSha256ULong();
+            return GetKeyHashInput(instance, compositeKeyProperties).ToSha256ULong();
         }
-        
+
         private static void CheckArgs(object instance, string[] compositeKeyProperties)
         {
             Args.ThrowIfNull(instance);

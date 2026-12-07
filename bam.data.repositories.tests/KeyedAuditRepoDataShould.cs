@@ -159,6 +159,51 @@ namespace Bam.Data.Repositories.Tests
                 .UnlessItFailed();
         }
 
+        [UnitTest]
+        public void RekeyRowsStoredUnderAnOldKey()
+        {
+            When.A<DaoRepository>("stores a row under stale keys on SQLite, re-keys it, then re-keys again",
+                NewSqliteRepository,
+                repository =>
+                {
+                    try
+                    {
+                        repository.AddType(typeof(KeyedThing));
+                        KeyedThing saved = repository.Save(new KeyedThing { Name = "alpha", Note = "first", CreatedBy = "alice", Created = FirstCreated });
+                        KeyedThing stale = repository.Retrieve<KeyedThing>(saved.Uuid)!;
+                        stale.Key = 42;
+                        stale.CompositeKey = "a key from the old encoding";
+                        repository.Save(stale);
+                        ulong currentKey = new KeyedThing { Name = "alpha" }.Key;
+                        bool invisibleBefore = repository.LoadByKey<KeyedThing>(currentKey) is null;
+                        int firstRun = CompositeKeyMigration.Rekey<KeyedThing>(repository);
+                        int secondRun = CompositeKeyMigration.Rekey<KeyedThing>(repository);
+                        KeyedThing? loaded = repository.LoadByKey<KeyedThing>(currentKey);
+                        return new RekeyOutcome(invisibleBefore, firstRun, secondRun, loaded?.Uuid == saved.Uuid, loaded?.Note, loaded?.CreatedBy, loaded?.Created,
+                            loaded?.CompositeKey == new KeyedThing { Name = "alpha" }.CompositeKey, repository.RetrieveAll(typeof(KeyedThing)).Count(), repository.LastException?.Message);
+                    }
+                    finally
+                    {
+                        Cleanup(repository);
+                    }
+                })
+                .TheTest
+                .ShouldPass<RekeyOutcome>((because, outcome) =>
+                {
+                    because.ItsTrue($"the repository raised no exception ({outcome.LastException})", outcome.LastException is null);
+                    because.ItsTrue("before re-keying, LoadByKey can't see the stale row", outcome.InvisibleBefore);
+                    because.ItsTrue($"the first run re-keys the one row ({outcome.FirstRun})", outcome.FirstRun == 1);
+                    because.ItsTrue($"a second run changes nothing ({outcome.SecondRun})", outcome.SecondRun == 0);
+                    because.ItsTrue("LoadByKey then finds the same row", outcome.SameUuid);
+                    because.ItsTrue($"with its values ({outcome.Note})", outcome.Note == "first");
+                    because.ItsTrue($"it keeps its creator and created time ({outcome.CreatedBy}, {outcome.Created:O})", outcome.CreatedBy == "alice" && outcome.Created == FirstCreated);
+                    because.ItsTrue("its stored composite key is the current one", outcome.CompositeKeyCurrent);
+                    because.ItsTrue($"nothing was added or deleted ({outcome.Rows})", outcome.Rows == 1);
+                })
+                .SoBeHappy()
+                .UnlessItFailed();
+        }
+
         private static readonly DateTime FirstCreated = new DateTime(2026, 11, 1, 9, 0, 0, DateTimeKind.Utc);
         private static readonly DateTime FirstDeleted = new DateTime(2026, 11, 2, 9, 0, 0, DateTimeKind.Utc);
 
@@ -191,6 +236,8 @@ namespace Bam.Data.Repositories.Tests
                 // best effort: SQLite may still hold the file briefly
             }
         }
+
+        private sealed record RekeyOutcome(bool InvisibleBefore, int FirstRun, int SecondRun, bool SameUuid, string? Note, string? CreatedBy, DateTime? Created, bool CompositeKeyCurrent, int Rows, string? LastException);
 
         private sealed record SqliteOutcome(int Rows, string? Note, bool SameUuid, string? CreatedBy, bool MissingIsNull, string? LastException);
 
