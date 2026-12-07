@@ -50,8 +50,11 @@ namespace Bam.Data.Repositories
         /// A null value is <see cref="NullMarker"/>. Any other value is its invariant-culture text prefixed by that
         /// text's length and a colon, <c>5:alpha</c>; an empty string is <c>0:</c>. Because each value says how long
         /// it is, no character inside a value can shift where the next one starts, so <c>("a\r\nb", "c")</c> and
-        /// <c>("a", "b\r\nc")</c> differ, and <c>null</c> differs from <c>""</c>. Dates and times use the
-        /// round-trip <c>O</c> format, so the key keeps their full precision and doesn't depend on the culture.
+        /// <c>("a", "b\r\nc")</c> differ, and <c>null</c> differs from <c>""</c>. Values that are equal key
+        /// alike: a <see cref="DateTime"/> is its ticks, whatever its <see cref="DateTime.Kind"/>; a
+        /// <see cref="DateTimeOffset"/> is its UTC ticks; a decimal drops trailing zeros. Text with ill-formed UTF-16,
+        /// and values with no text form (a type that doesn't override <c>ToString</c>), are refused, so distinct
+        /// tuples give distinct hashed bytes, not only distinct strings.
         /// </remarks>
         /// <param name="instance">The instance whose key values to encode.</param>
         /// <param name="compositeKeyProperties">The key property names, in key order.</param>
@@ -62,12 +65,14 @@ namespace Bam.Data.Repositories
             StringBuilder input = new StringBuilder();
             foreach (string property in compositeKeyProperties)
             {
-                AppendKeyValue(input, instance.Property(property));
+                AppendKeyValue(input, property, instance.Property(property));
             }
             return input.ToString();
         }
 
-        internal static void AppendKeyValue(StringBuilder input, object? value)
+        private static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
+
+        internal static void AppendKeyValue(StringBuilder input, string property, object? value)
         {
             if (value is null)
             {
@@ -75,22 +80,46 @@ namespace Bam.Data.Repositories
                 return;
             }
 
-            string text = ToInvariantText(value);
+            string text = ToInvariantText(property, value);
+            try
+            {
+                // The hash is taken over UTF-8 bytes, where ill-formed UTF-16 (a lone surrogate) would become U+FFFD,
+                // so two different lone surrogates would hash alike. Refuse it rather than let two values share a key.
+                StrictUtf8.GetByteCount(text);
+            }
+            catch (EncoderFallbackException ex)
+            {
+                throw new ArgumentException($"The composite key property {property} holds ill-formed UTF-16 (a lone surrogate), which can't be keyed unambiguously.", property, ex);
+            }
             input.Append(text.Length.ToString(CultureInfo.InvariantCulture)).Append(':').Append(text);
         }
 
-        private static string ToInvariantText(object value)
+        private static string ToInvariantText(string property, object value)
         {
             switch (value)
             {
+                case string text:
+                    return text;
                 case DateTime dateTime:
-                    return dateTime.ToString("O", CultureInfo.InvariantCulture);
+                    // Ticks alone, like DateTime.Equals: the Kind doesn't survive a database round trip, so it can't
+                    // be part of the key.
+                    return dateTime.Ticks.ToString(CultureInfo.InvariantCulture);
                 case DateTimeOffset dateTimeOffset:
-                    return dateTimeOffset.ToString("O", CultureInfo.InvariantCulture);
+                    // The instant, like DateTimeOffset.Equals: the same moment keys alike whatever its offset.
+                    return dateTimeOffset.UtcTicks.ToString(CultureInfo.InvariantCulture);
+                case decimal number:
+                    // Without trailing zeros, like decimal.Equals: 1.5m and 1.50m key alike.
+                    return (number / 1.000000000000000000000000000000000m).ToString(CultureInfo.InvariantCulture);
                 case IFormattable formattable:
                     return formattable.ToString(null, CultureInfo.InvariantCulture);
                 default:
-                    return value.ToString() ?? string.Empty;
+                    string rendered = value.ToString() ?? string.Empty;
+                    if (rendered == value.GetType().ToString())
+                    {
+                        // ToString isn't overridden, so every value of this type would render alike and share a key.
+                        throw new NotSupportedException($"The composite key property {property} is a {value.GetType().Name}, which has no text form to key on; key on a string, number, date or other formattable value.");
+                    }
+                    return rendered;
             }
         }
 

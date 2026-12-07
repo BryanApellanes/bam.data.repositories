@@ -59,12 +59,9 @@ namespace Bam.Data.Repositories
                 changed = true;
             }
 
-            if (instance.CompositeKeyId != compositeKeyId)
-            {
-                instance.CompositeKeyId = compositeKeyId;
-                changed = true;
-            }
-
+            // CompositeKeyId isn't compared: its getter recomputes whenever the stored value differs, so it always reads
+            // current, and the save below writes that computed value. The stored Key (keyed types) and CompositeKey are
+            // what tell a stale row apart; both come from the same encoding as CompositeKeyId.
             if (instance.CompositeKey != compositeKey)
             {
                 instance.CompositeKey = compositeKey;

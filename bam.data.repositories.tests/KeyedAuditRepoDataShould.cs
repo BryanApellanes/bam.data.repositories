@@ -1,3 +1,4 @@
+using System.Reflection;
 using Bam.Data.Schema;
 using Bam.Data.SQLite;
 using Bam.DependencyInjection;
@@ -204,20 +205,103 @@ namespace Bam.Data.Repositories.Tests
                 .UnlessItFailed();
         }
 
+        [UnitTest]
+        public void LeaveADateKeyedRowAloneWhenRekeying()
+        {
+            When.A<DaoRepository>("saves a row keyed by a Utc DateTime on SQLite, then re-keys it twice",
+                NewSqliteRepository,
+                repository =>
+                {
+                    try
+                    {
+                        repository.AddType(typeof(DatedKeyedThing));
+                        DateTime when = new DateTime(2026, 12, 7, 18, 30, 0, 123, DateTimeKind.Utc);
+                        DatedKeyedThing saved = repository.Save(new DatedKeyedThing { Amount = 1.50m, When = when });
+                        int firstRun = CompositeKeyMigration.Rekey<DatedKeyedThing>(repository);
+                        int secondRun = CompositeKeyMigration.Rekey<DatedKeyedThing>(repository);
+                        DatedKeyedThing? loaded = repository.LoadByKey<DatedKeyedThing>(new DatedKeyedThing { Amount = 1.5m, When = when }.Key);
+                        return new DateRekeyOutcome(firstRun, secondRun, loaded?.Uuid == saved.Uuid, repository.LastException?.Message);
+                    }
+                    finally
+                    {
+                        Cleanup(repository);
+                    }
+                })
+                .TheTest
+                .ShouldPass<DateRekeyOutcome>((because, outcome) =>
+                {
+                    because.ItsTrue($"the repository raised no exception ({outcome.LastException})", outcome.LastException is null);
+                    because.ItsTrue($"the first run finds the stored key current ({outcome.FirstRun})", outcome.FirstRun == 0);
+                    because.ItsTrue($"the second does too ({outcome.SecondRun})", outcome.SecondRun == 0);
+                    because.ItsTrue("LoadByKey with a fresh Utc instance finds the row", outcome.Found);
+                })
+                .SoBeHappy()
+                .UnlessItFailed();
+        }
+
+        [UnitTest]
+        public void RekeyThroughAPinnedDaoAssembly()
+        {
+            When.A<DaoRepository>("re-keys a stale row through a second repository pinned to the first one's generated DAO assembly",
+                NewSqliteRepository,
+                generating =>
+                {
+                    try
+                    {
+                        generating.AddType(typeof(KeyedThing));
+                        KeyedThing saved = generating.Save(new KeyedThing { Name = "pinned", Note = "kept" });
+                        KeyedThing stale = generating.Retrieve<KeyedThing>(saved.Uuid)!;
+                        stale.Key = 7;
+                        stale.CompositeKey = "a key from the old encoding";
+                        generating.Save(stale);
+                        Assembly daoAssembly = generating.EnsureDaoAssemblyAndSchema();
+
+                        DaoRepository pinned = NewRepositoryOver(generating.Database);
+                        pinned.DaoAssembly = daoAssembly;
+                        pinned.AddType(typeof(KeyedThing));
+                        int firstRun = CompositeKeyMigration.Rekey<KeyedThing>(pinned);
+                        int secondRun = CompositeKeyMigration.Rekey<KeyedThing>(pinned);
+                        KeyedThing? loaded = pinned.LoadByKey<KeyedThing>(new KeyedThing { Name = "pinned" }.Key);
+                        return new PinnedRekeyOutcome(pinned.DaoAssembly == daoAssembly, firstRun, secondRun, loaded?.Uuid == saved.Uuid, loaded?.Note,
+                            pinned.LastException?.Message ?? generating.LastException?.Message);
+                    }
+                    finally
+                    {
+                        Cleanup(generating);
+                    }
+                })
+                .TheTest
+                .ShouldPass<PinnedRekeyOutcome>((because, outcome) =>
+                {
+                    because.ItsTrue($"neither repository raised an exception ({outcome.LastException})", outcome.LastException is null);
+                    because.ItsTrue("the second repository kept the pinned assembly", outcome.StillPinned);
+                    because.ItsTrue($"the first run re-keys the one row ({outcome.FirstRun})", outcome.FirstRun == 1);
+                    because.ItsTrue($"a second run changes nothing ({outcome.SecondRun})", outcome.SecondRun == 0);
+                    because.ItsTrue($"LoadByKey then finds it with its values ({outcome.Note})", outcome.SameUuid && outcome.Note == "kept");
+                })
+                .SoBeHappy()
+                .UnlessItFailed();
+        }
+
         private static readonly DateTime FirstCreated = new DateTime(2026, 11, 1, 9, 0, 0, DateTimeKind.Utc);
         private static readonly DateTime FirstDeleted = new DateTime(2026, 11, 2, 9, 0, 0, DateTimeKind.Utc);
 
         private static DaoRepository NewSqliteRepository()
+        {
+            string directory = Path.Combine(Path.GetTempPath(), "bam_data_repositories_tests", Guid.NewGuid().ToString());
+            Directory.CreateDirectory(directory);
+            return NewRepositoryOver(new SQLiteDatabase(directory, "KeyedAuditRepoData"));
+        }
+
+        private static DaoRepository NewRepositoryOver(IDatabase database)
         {
             ServiceRegistry registry = new ServiceRegistry()
                 .For<IDaoCodeWriter>().Use<HandlebarsCSharpDaoCodeWriter>()
                 .For<ISchemaProvider>().Use<SchemaProvider>()
                 .For<IDaoGenerator>().Use<DaoGenerator>()
                 .For<IWrapperGenerator>().Use<HandlebarsWrapperGenerator>();
-            string directory = Path.Combine(Path.GetTempPath(), "bam_data_repositories_tests", Guid.NewGuid().ToString());
-            Directory.CreateDirectory(directory);
             DaoRepository repository = registry.Get<DaoRepository>();
-            repository.Database = new SQLiteDatabase(directory, "KeyedAuditRepoData");
+            repository.Database = database;
             return repository;
         }
 
@@ -236,6 +320,10 @@ namespace Bam.Data.Repositories.Tests
                 // best effort: SQLite may still hold the file briefly
             }
         }
+
+        private sealed record DateRekeyOutcome(int FirstRun, int SecondRun, bool Found, string? LastException);
+
+        private sealed record PinnedRekeyOutcome(bool StillPinned, int FirstRun, int SecondRun, bool SameUuid, string? Note, string? LastException);
 
         private sealed record RekeyOutcome(bool InvisibleBefore, int FirstRun, int SecondRun, bool SameUuid, string? Note, string? CreatedBy, DateTime? Created, bool CompositeKeyCurrent, int Rows, string? LastException);
 
