@@ -50,9 +50,10 @@ namespace Bam.Data.Repositories
         /// A null value is <see cref="NullMarker"/>. Any other value is its invariant-culture text prefixed by that
         /// text's length and a colon, <c>5:alpha</c>; an empty string is <c>0:</c>. Because each value says how long
         /// it is, no character inside a value can shift where the next one starts, so <c>("a\r\nb", "c")</c> and
-        /// <c>("a", "b\r\nc")</c> differ, and <c>null</c> differs from <c>""</c>. Values that are equal key
+        /// <c>("a", "b\r\nc")</c> differ, and <c>null</c> differs from <c>""</c>. These equal values key
         /// alike: a <see cref="DateTime"/> is its ticks, whatever its <see cref="DateTime.Kind"/>; a
-        /// <see cref="DateTimeOffset"/> is its UTC ticks; a decimal drops trailing zeros. Text with ill-formed UTF-16,
+        /// <see cref="DateTimeOffset"/> is its UTC ticks; a decimal drops trailing zeros. Other equal values may not (a
+        /// <c>double</c> 0.0 and -0.0 render differently). Text with ill-formed UTF-16,
         /// and values with no text form (a type that doesn't override <c>ToString</c>), are refused, so distinct
         /// tuples give distinct hashed bytes, not only distinct strings. Because a date keys on its ticks, it must read
         /// back from the store at the precision it was keyed with: truncate date key values to the store's precision

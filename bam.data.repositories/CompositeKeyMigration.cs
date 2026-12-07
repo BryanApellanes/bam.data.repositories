@@ -42,8 +42,10 @@ namespace Bam.Data.Repositories
         /// <typeparam name="T">The composite-keyed type to re-key.</typeparam>
         /// <param name="repository">The repository holding the rows.</param>
         /// <returns>The number of rows re-keyed.</returns>
-        /// <exception cref="CompositeKeyMigrationException">A row can't be keyed, or two rows would share a key.
-        /// Nothing has been saved.</exception>
+        /// <exception cref="CompositeKeyMigrationException">A row can't be keyed, or two rows would share a key, and
+        /// nothing has been saved (<see cref="CompositeKeyMigrationException.SavedBeforeFailure"/> is 0); or a save
+        /// failed partway through the second pass, after <see cref="CompositeKeyMigrationException.SavedBeforeFailure"/>
+        /// rows were re-keyed. Either way a rerun is safe: rows already re-keyed are left alone.</exception>
         public static int Rekey<T>(Repository repository) where T : CompositeKeyAuditRepoData, new()
         {
             Args.ThrowIfNull(repository, nameof(repository));
@@ -87,12 +89,18 @@ namespace Bam.Data.Repositories
                 throw new CompositeKeyMigrationException(typeof(T), problems);
             }
 
+            int saved = 0;
             foreach ((T row, ComputedKeys keys) in changed)
             {
                 keys.ApplyTo(row);
-                repository.Save<T>(row);
+                if (repository.Save<T>(row) is null)
+                {
+                    string cause = repository.LastException?.Message ?? "the repository returned no row (a failed validation or update)";
+                    throw new CompositeKeyMigrationException(typeof(T), new[] { $"saving {Describe(row)} failed: {cause}" }, saved);
+                }
+                saved++;
             }
-            return changed.Count;
+            return saved;
         }
 
         private static string Describe(CompositeKeyAuditRepoData row) => $"row {row.Id} ({row.Uuid})";

@@ -294,6 +294,70 @@ namespace Bam.Data.Repositories.Tests
         }
 
         [UnitTest]
+        public void ReportASaveThatFailsPartwayAndFinishOnARerun()
+        {
+            When.A<DaoRepository>("re-keys two stale rows while a validator refuses the second, then again without it",
+                NewSqliteRepository,
+                repository =>
+                {
+                    try
+                    {
+                        repository.AddType(typeof(KeyedThing));
+                        foreach ((string name, ulong staleKey) in new[] { ("alpha", 201UL), ("beta", 202UL) })
+                        {
+                            KeyedThing saved = repository.Save(new KeyedThing { Name = name });
+                            KeyedThing stale = repository.Retrieve<KeyedThing>(saved.Uuid)!;
+                            stale.Key = staleKey;
+                            stale.CompositeKey = $"old key {staleKey}";
+                            repository.Save(stale);
+                        }
+
+                        repository.DataValidator = row => new DataValidationResult
+                        {
+                            Success = (row as KeyedThing)?.Name != "beta",
+                            Message = "beta is refused for this test",
+                        };
+                        int savedBeforeFailure = -1;
+                        string error = string.Empty;
+                        try
+                        {
+                            CompositeKeyMigration.Rekey<KeyedThing>(repository);
+                        }
+                        catch (CompositeKeyMigrationException ex)
+                        {
+                            savedBeforeFailure = ex.SavedBeforeFailure;
+                            error = ex.Message;
+                        }
+
+                        DaoRepository fresh = NewRepositoryOver(repository.Database);
+                        fresh.AddType(typeof(KeyedThing));
+                        bool alphaRekeyed = fresh.LoadByKey<KeyedThing>(new KeyedThing { Name = "alpha" }.Key) is not null;
+                        bool betaStillStale = fresh.LoadByKey<KeyedThing>(new KeyedThing { Name = "beta" }.Key) is null;
+
+                        repository.DataValidator = _ => new DataValidationResult { Success = true };
+                        int rerun = CompositeKeyMigration.Rekey<KeyedThing>(repository);
+                        bool betaRekeyed = fresh.LoadByKey<KeyedThing>(new KeyedThing { Name = "beta" }.Key) is not null;
+                        return new PartialSaveOutcome(savedBeforeFailure, error, alphaRekeyed, betaStillStale, rerun, betaRekeyed);
+                    }
+                    finally
+                    {
+                        Cleanup(repository);
+                    }
+                })
+                .TheTest
+                .ShouldPass<PartialSaveOutcome>((because, outcome) =>
+                {
+                    because.ItsTrue($"Rekey throws after re-keying one row ({outcome.SavedBeforeFailure}: {outcome.Error})",
+                        outcome.SavedBeforeFailure == 1 && outcome.Error.Contains("after re-keying 1 row") && outcome.Error.Contains("saving row"));
+                    because.ItsTrue("the first row is re-keyed", outcome.AlphaRekeyed);
+                    because.ItsTrue("the second is still stale", outcome.BetaStillStale);
+                    because.ItsTrue($"a rerun re-keys just the second ({outcome.Rerun})", outcome.Rerun == 1 && outcome.BetaRekeyed);
+                })
+                .SoBeHappy()
+                .UnlessItFailed();
+        }
+
+        [UnitTest]
         public void RekeyThroughAPinnedDaoAssembly()
         {
             When.A<DaoRepository>("re-keys a stale row through a second repository pinned to the first one's generated DAO assembly",
@@ -374,6 +438,8 @@ namespace Bam.Data.Repositories.Tests
                 // best effort: SQLite may still hold the file briefly
             }
         }
+
+        private sealed record PartialSaveOutcome(int SavedBeforeFailure, string Error, bool AlphaRekeyed, bool BetaStillStale, int Rerun, bool BetaRekeyed);
 
         private sealed record CollisionOutcome(string Error, string FirstUuid, string SecondUuid, ulong? FirstKey, ulong? SecondKey, string? FirstCompositeKey, int Rows);
 
