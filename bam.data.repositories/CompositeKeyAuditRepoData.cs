@@ -46,18 +46,18 @@
             set => _keyId = value;
         }
 
-        string _compositeKey = null!;
+        string? _compositeKey;
+
+        /// <summary>
+        /// Gets or sets the hash of this instance's composite key properties. A value that was set, such as the stored
+        /// key of a loaded row, is kept as set, so <see cref="CompositeKeyMigration"/> can tell a stale row apart. Until
+        /// one is set, it is computed from the key properties' current values on every read and never cached, so it
+        /// follows a key property that changes after it was first read, such as a foreign key set when the instance is
+        /// saved (bam.data.repositories#47).
+        /// </summary>
         public string CompositeKey
         {
-            get
-            {
-                if (string.IsNullOrEmpty(_compositeKey))
-                {
-                    _compositeKey = GetCompositeKeyString(CompositeKeyAlgorithm);
-                }
-
-                return _compositeKey;
-            }
+            get => string.IsNullOrEmpty(_compositeKey) ? GetCompositeKeyString(CompositeKeyAlgorithm) : _compositeKey;
             set => _compositeKey = value;
         }
 
