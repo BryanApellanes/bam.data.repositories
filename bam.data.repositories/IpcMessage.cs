@@ -13,7 +13,7 @@ namespace Bam
     /// with a binary formatted copy of an instance of T 
     /// in the directory RootDirectory with the name specified.
     /// </summary>
-    public class IpcMessage: Loggable
+    public class IpcMessage: Loggable, IIpcMessage
     {
         internal IpcMessage(string name, Type messageType)
         {
