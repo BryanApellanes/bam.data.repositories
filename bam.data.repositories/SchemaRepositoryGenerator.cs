@@ -131,17 +131,33 @@ namespace Bam.Data.Repositories
             Args.ThrowIf(Types.Length == 0, "No types were added");
             Args.ThrowIfNull(TemplateRenderer, "TemplateRenderer");
 
-            string backupDirectory = writeSourceTo;
-            while (Directory.Exists(backupDirectory))
+            // Generate into a fresh folder, then put the files in place: no "<name>_1" copy is left inside the project to be
+            // compiled next to the new output (bam.data.repositories#53).
+            GeneratedSourceDirectory.EnsureSafeOutputDirectory(new DirectoryInfo(writeSourceTo));
+            string outputDirectory = writeSourceTo;
+            string stagingDirectory = Path.Combine(Path.GetTempPath(), "bam-generated-staging", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(stagingDirectory);
+            try
             {
-                backupDirectory = backupDirectory.GetNextDirectoryName();
+                GenerateRepositorySourceTo(stagingDirectory, schemaName);
+                GeneratedSourceDirectory.Replace(stagingDirectory, outputDirectory, Logger);
             }
+            finally
+            {
+                // A failed cleanup (a file held by a scanner, say) must not hide a generation error.
+                try
+                {
+                    Directory.Delete(stagingDirectory, true);
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    Logger?.Warning("Couldn't delete the staging folder {0}: {1}", stagingDirectory, ex.Message);
+                }
+            }
+        }
 
-            if (!backupDirectory.Equals(writeSourceTo))
-            {
-                Directory.Move(writeSourceTo, backupDirectory);
-            }
-            
+        private void GenerateRepositorySourceTo(string writeSourceTo, string? schemaName)
+        {
             schemaName = schemaName ?? SchemaName;
             SchemaName = schemaName;
             base.GenerateSource(writeSourceTo);
@@ -155,10 +171,6 @@ namespace Bam.Data.Repositories
             };
 
             string filePath = Path.Combine(writeSourceTo, $"{schemaName}Repository.cs");
-            if (File.Exists(filePath))
-            {
-                File.Move(filePath, filePath.GetNextFileName());
-            }
             using (FileStream output = new FileStream(filePath, FileMode.Create))
             {
                 TemplateRenderer.Render("SchemaRepository", schemaModel, output);
