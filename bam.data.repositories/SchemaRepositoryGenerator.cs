@@ -133,7 +133,7 @@ namespace Bam.Data.Repositories
 
             // Generate into a fresh folder, then put the files in place: no "<name>_1" copy is left inside the project to be
             // compiled next to the new output (bam.data.repositories#53).
-            GeneratedSourceDirectory.EnsureNotAProjectRoot(new DirectoryInfo(writeSourceTo));
+            GeneratedSourceDirectory.EnsureSafeOutputDirectory(new DirectoryInfo(writeSourceTo));
             string outputDirectory = writeSourceTo;
             string stagingDirectory = Path.Combine(Path.GetTempPath(), "bam-generated-staging", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(stagingDirectory);
@@ -144,7 +144,15 @@ namespace Bam.Data.Repositories
             }
             finally
             {
-                Directory.Delete(stagingDirectory, true);
+                // A failed cleanup (a file held by a scanner, say) must not hide a generation error.
+                try
+                {
+                    Directory.Delete(stagingDirectory, true);
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    Logger?.Warning("Couldn't delete the staging folder {0}: {1}", stagingDirectory, ex.Message);
+                }
             }
         }
 

@@ -1,4 +1,7 @@
+using System.Diagnostics;
+using Bam.Data.Repositories.Tests.Regeneration;
 using Bam.DependencyInjection;
+using Bam.Generators;
 using Bam.Test;
 
 namespace Bam.Data.Repositories.Tests
@@ -141,6 +144,214 @@ namespace Bam.Data.Repositories.Tests
                 .UnlessItFailed();
         }
 
+        [UnitTest]
+        public void RefuseProjectsReposAndOtherOutputFoldersBelowTheOutputFolder()
+        {
+            When.A<GeneratedSourceDirectoryShould>("regenerates into folders with a .csproj, a .git and another manifest one level down",
+                () => this,
+                _ =>
+                {
+                    DirectoryInfo root = NewTempDirectory();
+                    bool csproj = Refused(root, "dp", dir => File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(dir, "Data")).FullName, "Data.csproj"), "<Project />"));
+                    bool git = Refused(root, "dg", dir => Directory.CreateDirectory(Path.Combine(dir, "lib", ".git")));
+                    bool nested = Refused(root, "dm", dir => File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(dir, "Users", "Generated_Dao")).FullName, GeneratedSourceDirectory.ManifestFileName), "A.cs"));
+                    return new DeepRefuseOutcome(csproj, git, nested);
+                })
+                .TheTest
+                .ShouldPass<DeepRefuseOutcome>((because, outcome) =>
+                {
+                    because.ItsTrue("a project one folder down is refused, and nothing is deleted", outcome.Csproj);
+                    because.ItsTrue("a repository one folder down is refused, and nothing is deleted", outcome.Git);
+                    because.ItsTrue("another output folder's manifest one folder down is refused, and nothing is deleted", outcome.NestedManifest);
+                })
+                .SoBeHappy()
+                .UnlessItFailed();
+        }
+
+        [UnitTest]
+        public void RefuseALinkInsideOrAsTheOutputFolder()
+        {
+            When.A<GeneratedSourceDirectoryShould>("regenerates where a link inside the folder, or the folder itself, points at a sibling",
+                () => this,
+                _ =>
+                {
+                    DirectoryInfo root = NewTempDirectory();
+                    DirectoryInfo victim = root.CreateSubdirectory("victim");
+                    string listed = Path.Combine(victim.FullName, "Important.txt");
+                    string headed = Path.Combine(victim.FullName, "Secret.cs");
+                    File.WriteAllText(listed, "keep me");
+                    File.WriteAllText(headed, Header + "class Secret {}");
+
+                    DirectoryInfo withManifest = root.CreateSubdirectory("Generated_Dao");
+                    MakeDirectoryLink(Path.Combine(withManifest.FullName, "link"), victim.FullName);
+                    File.WriteAllLines(Path.Combine(withManifest.FullName, GeneratedSourceDirectory.ManifestFileName), new[] { "link/Important.txt", "link/Secret.cs" });
+                    bool insideRefused = Throws(() => GeneratedSourceDirectory.Replace(Stage(root, ("A.cs", "a")), withManifest.FullName));
+
+                    DirectoryInfo noManifest = root.CreateSubdirectory("Other_Dao");
+                    MakeDirectoryLink(Path.Combine(noManifest.FullName, "link"), victim.FullName);
+                    bool headerRefused = Throws(() => GeneratedSourceDirectory.Replace(Stage(root, ("A.cs", "a")), noManifest.FullName));
+
+                    string linkedOutput = Path.Combine(root.FullName, "Linked_Dao");
+                    MakeDirectoryLink(linkedOutput, victim.FullName);
+                    bool outputRefused = Throws(() => GeneratedSourceDirectory.Replace(Stage(root, ("Secret.cs", "replaced")), linkedOutput));
+
+                    return new LinkOutcome(insideRefused, headerRefused, outputRefused, File.Exists(listed), File.Exists(headed) && File.ReadAllText(headed).StartsWith(Header, StringComparison.Ordinal));
+                })
+                .TheTest
+                .ShouldPass<LinkOutcome>((because, outcome) =>
+                {
+                    because.ItsTrue("a link inside a folder with a manifest is refused", outcome.InsideRefused);
+                    because.ItsTrue("a link inside a folder with no manifest is refused", outcome.HeaderRefused);
+                    because.ItsTrue("an output folder that is itself a link is refused", outcome.OutputRefused);
+                    because.ItsTrue("the manifest-listed file outside the folder survives", outcome.ListedSurvives);
+                    because.ItsTrue("the header-bearing file outside the folder survives unchanged", outcome.HeadedSurvives);
+                })
+                .SoBeHappy()
+                .UnlessItFailed();
+        }
+
+        [UnitTest]
+        public void RecognizeHeaderlessCompanionsOfAGeneratedClassWithoutAManifest()
+        {
+            When.A<GeneratedSourceDirectoryShould>("regenerates after a type was removed, over a folder with no manifest",
+                () => this,
+                _ =>
+                {
+                    DirectoryInfo root = NewTempDirectory();
+                    DirectoryInfo output = root.CreateSubdirectory("Generated_Dao");
+                    File.WriteAllText(Path.Combine(output.FullName, "Gone.cs"), Header + "class Gone {}");
+                    foreach (string companion in new[] { "GoneCollection.cs", "GoneColumns.cs", "GoneWrapper.cs" })
+                    {
+                        File.WriteAllText(Path.Combine(output.FullName, companion), "class " + companion.Replace(".cs", string.Empty) + " {}");
+                    }
+
+                    File.WriteAllText(Path.Combine(output.FullName, "Mine.cs"), "class Mine {}");
+                    File.WriteAllText(Path.Combine(output.FullName, "MineCollection.cs"), "class MineCollection {}");
+                    File.WriteAllText(Path.Combine(output.FullName, "Collection.cs"), "class Collection {}");
+
+                    GeneratedSourceDirectory.Replace(Stage(root, ("Kept.cs", "kept")), output.FullName);
+                    return new CompanionOutcome(
+                        new[] { "Gone.cs", "GoneCollection.cs", "GoneColumns.cs", "GoneWrapper.cs" }.Where(name => File.Exists(Path.Combine(output.FullName, name))).ToArray(),
+                        new[] { "Mine.cs", "MineCollection.cs", "Collection.cs" }.All(name => File.Exists(Path.Combine(output.FullName, name))));
+                })
+                .TheTest
+                .ShouldPass<CompanionOutcome>((because, outcome) =>
+                {
+                    because.ItsTrue($"the removed type's class and its header-less Collection, Columns and Wrapper are deleted (left: {string.Join(", ", outcome.GoneLeft)})", outcome.GoneLeft.Length == 0);
+                    because.ItsTrue("companions of a class without the header, and a bare Collection.cs, are kept", outcome.MineKept);
+                })
+                .SoBeHappy()
+                .UnlessItFailed();
+        }
+
+        [UnitTest]
+        public void RemoveASubfolderTheNewRunNoLongerWritesTo()
+        {
+            When.A<GeneratedSourceDirectoryShould>("regenerates without the Qi folder a previous run wrote",
+                () => this,
+                _ =>
+                {
+                    DirectoryInfo root = NewTempDirectory();
+                    string output = Path.Combine(root.FullName, "Generated_Dao");
+                    GeneratedSourceDirectory.Replace(Stage(root, ("A.cs", "a"), ("Qi/A.cs", "qi")), output);
+                    GeneratedSourceDirectory.Replace(Stage(root, ("A.cs", "a2")), output);
+                    return Directory.Exists(Path.Combine(output, "Qi"));
+                })
+                .TheTest
+                .ShouldPass<bool>((because, _, qiExists) =>
+                {
+                    because.ItsTrue("the emptied Qi folder is removed", !qiExists);
+                })
+                .SoBeHappy()
+                .UnlessItFailed();
+        }
+
+        [UnitTest]
+        public void RegenerateASchemaRepositoryTwiceIntoOneFolder()
+        {
+            When.A<GeneratedSourceDirectoryShould>("generates a schema repository twice into the same folder with the real generator",
+                () => this,
+                _ =>
+                {
+                    DirectoryInfo root = NewTempDirectory();
+                    string output = Path.Combine(root.FullName, "Generated_Dao");
+                    string[] first = Generate(output);
+                    string[] second = Generate(output);
+                    return new TwiceOutcome(
+                        first,
+                        second,
+                        root.GetDirectories().Select(dir => dir.Name).ToArray(),
+                        File.Exists(Path.Combine(output, GeneratedSourceDirectory.ManifestFileName)));
+                })
+                .TheTest
+                .ShouldPass<TwiceOutcome>((because, outcome) =>
+                {
+                    because.ItsTrue($"the first run generated source ({outcome.First.Length} files)", outcome.First.Length > 0 && outcome.First.Contains("RegenSchemaRepository.cs"));
+                    because.ItsTrue($"the second run leaves the same files, with no renamed copies ({string.Join(", ", outcome.Second)})", outcome.Second.SequenceEqual(outcome.First));
+                    because.ItsTrue($"there is one output folder and no <name>_1 ({string.Join(", ", outcome.Folders)})", outcome.Folders.SequenceEqual(new[] { "Generated_Dao" }));
+                    because.ItsTrue("the manifest is written", outcome.ManifestExists);
+                })
+                .SoBeHappy()
+                .UnlessItFailed();
+        }
+
+        private static string[] Generate(string output)
+        {
+            DaoRepoGenerationConfig config = new DaoRepoGenerationConfig
+            {
+                TypeAssembly = typeof(RegenWidget).Assembly.Location,
+                SchemaName = "RegenSchema",
+                FromNamespace = typeof(RegenWidget).Namespace!,
+                WriteSourceTo = output,
+                CheckForIds = false,
+                WarningsAsErrors = false,
+            };
+            HandlebarsSchemaRepositoryGenerator generator = new HandlebarsSchemaRepositoryGenerator(config);
+            generator.GenerateRepositorySource();
+            return Directory.GetFiles(output, "*", SearchOption.AllDirectories)
+                .Select(file => Path.GetRelativePath(output, file).Replace('\\', '/'))
+                .Where(name => name != GeneratedSourceDirectory.ManifestFileName)
+                .OrderBy(name => name, StringComparer.Ordinal)
+                .ToArray();
+        }
+
+        private static void MakeDirectoryLink(string link, string target)
+        {
+            try
+            {
+                Directory.CreateSymbolicLink(link, target);
+            }
+            catch (Exception ex) when (OperatingSystem.IsWindows() && (ex is IOException || ex is UnauthorizedAccessException))
+            {
+                // Symlinks need Developer Mode or elevation on Windows; a junction doesn't, and deletion follows it the same way.
+                ProcessStartInfo startInfo = new ProcessStartInfo("cmd.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+                startInfo.ArgumentList.Add("/c");
+                startInfo.ArgumentList.Add("mklink");
+                startInfo.ArgumentList.Add("/J");
+                startInfo.ArgumentList.Add(link);
+                startInfo.ArgumentList.Add(target);
+                using Process process = Process.Start(startInfo)!;
+                process.WaitForExit();
+                if (!Directory.Exists(link))
+                {
+                    throw new InvalidOperationException($"Couldn't create a link at {link}: {process.StandardError.ReadToEnd()}");
+                }
+            }
+        }
+
+        private static bool Throws(Action action)
+        {
+            try
+            {
+                action();
+                return false;
+            }
+            catch (InvalidOperationException)
+            {
+                return true;
+            }
+        }
+
         private static bool Refused(DirectoryInfo root, string name, Action<string> prepare)
         {
             DirectoryInfo dir = root.CreateSubdirectory(name);
@@ -183,6 +394,25 @@ namespace Bam.Data.Repositories.Tests
 
         private sealed record OutsideOutcome(bool OutsideExists, bool SiblingExists);
 
+        private sealed record DeepRefuseOutcome(bool Csproj, bool Git, bool NestedManifest);
+
+        private sealed record LinkOutcome(bool InsideRefused, bool HeaderRefused, bool OutputRefused, bool ListedSurvives, bool HeadedSurvives);
+
+        private sealed record CompanionOutcome(string[] GoneLeft, bool MineKept);
+
+        private sealed record TwiceOutcome(string[] First, string[] Second, string[] Folders, bool ManifestExists);
+
         private sealed record RefuseOutcome(bool Csproj, bool Sln, bool GitDirectory, bool GitFile, bool Plain, bool KeptInRefused);
+    }
+}
+
+namespace Bam.Data.Repositories.Tests.Regeneration
+{
+    /// <summary>A data class for <see cref="Bam.Data.Repositories.Tests.GeneratedSourceDirectoryShould"/>'s generate-twice test.</summary>
+    public class RegenWidget
+    {
+        public ulong Id { get; set; }
+
+        public string Name { get; set; } = string.Empty;
     }
 }
