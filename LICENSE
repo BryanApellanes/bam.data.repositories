@@ -1,3 +1,5 @@
+Copyright (C) 2015-2026 Bryan Apellanes
+
                     GNU GENERAL PUBLIC LICENSE
                        Version 3, 29 June 2007
 
@@ -672,3 +674,16 @@ may consider it more useful to permit linking proprietary applications with
 the library.  If this is what you want to do, use the GNU Lesser General
 Public License instead of this License.  But first, please read
 <https://www.gnu.org/licenses/why-not-lgpl.html>.
+
+Additional permission under GNU GPL version 3 section 7
+
+If you modify this Program, or any covered work, by linking or combining it
+with any of the database drivers named below (or a modified version of that
+driver), containing parts covered by the terms of that driver's own license,
+the licensors of this Program grant you additional permission to convey the
+resulting work. The parts that are this Program remain under this License; each
+driver remains under its own terms.
+
+Drivers covered: Microsoft.Data.SqlClient and Microsoft.Data.SqlClient.SNI.runtime,
+Npgsql, System.Data.SQLite, MySql.Data, Oracle.ManagedDataAccess.Core, and
+FirebirdSql.Data.FirebirdClient.
