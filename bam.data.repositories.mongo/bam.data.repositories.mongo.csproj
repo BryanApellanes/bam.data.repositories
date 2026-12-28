@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <!-- The moved types keep the Bam.Data.Repositories namespace, so their full type names do not change. -->
+    <RootNamespace>Bam.Data.Repositories</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\bam.data.repositories\bam.data.repositories.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Kept out of bam.data.repositories so MongoDB.Driver, and what only it brings in (SharpCompress among them),
+         stay out of everything that references bam.data.repositories, the bam tool included (bamtk#587). -->
+    <PackageReference Include="MongoDB.Driver" Version="3.13.0" />
+  </ItemGroup>
+
+</Project>

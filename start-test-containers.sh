@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Starts the MongoDB container the MongoRepository integration tests run against
-# (bam.data.repositories.tests, --it). Mirrors bam.data's start-test-containers.sh.
+# (bam.data.repositories.mongo.tests, --it). Mirrors bam.data's start-test-containers.sh.
 set -euo pipefail
 
 NAME="bam-data-test-mongo"
