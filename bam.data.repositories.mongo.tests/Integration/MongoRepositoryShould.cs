@@ -3,7 +3,7 @@ using Bam.Test.Integration;
 using MongoDB.Bson;
 using MongoDB.Driver;
 
-namespace Bam.Data.Repositories.Tests.Integration
+namespace Bam.Data.Repositories.Mongo.Tests.Integration
 {
     /// <summary>
     /// Exercises <see cref="MongoRepository"/> against a real MongoDB server (bam.data.repositories#6). Start one

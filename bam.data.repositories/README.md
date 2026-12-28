@@ -25,11 +25,14 @@ The library also provides `DaoInheritanceRepository`, which supports type inheri
 | `KeyedAuditRepoData` | Extends `CompositeKeyAuditRepoData` with a `Key` property computed from composite key hash. Supports `SaveByKey` for upsert semantics. |
 | `DaoRepoData` / `DaoRepoData<T>` | Wrapper types that associate a POCO with its `DaoRepository` for self-save operations. |
 | `WrapperGenerator` / `TemplatedWrapperGenerator` | Generates wrapper classes for POCOs that support lazy-loaded collection properties. |
-| `MongoRepository` | (Incomplete) Repository implementation backed by MongoDB. Most query methods throw `NotImplementedException`. |
 | `DatabaseFactory` | Factory for creating database instances by database type (SQLite, MySQL, PostgreSQL, etc.). |
 | `Dto` | Utility class for generating Data Transfer Objects from DAO types, stripping methods while keeping column properties. |
 | `CompositeKeyHashProvider` | Provides hash-based composite keys from `[CompositeKey]`-decorated properties. |
 | `DaoProtoFileGenerator` / `ProtoFileGenerator` | Generates Protocol Buffer `.proto` files from POCO types. |
+
+## MongoDB
+
+`MongoRepository` lives in its own project, [`bam.data.repositories.mongo`](../bam.data.repositories.mongo/README.md), so this project does not reference MongoDB.Driver (bamtk#587). Reference that project to use it.
 
 ## Dependencies
 
@@ -139,7 +142,6 @@ Setting saved = repo.Save<Setting>(setting);
 
 ## Known Gaps / Not Yet Implemented
 
-- **`MongoRepository`**: Most methods throw `NotImplementedException` including `Retrieve` (by int, long, ulong, string), `RetrieveAll`, `BatchRetrieveAll`, `Query` (multiple overloads), `Update`, `Delete`, and `Query(IQueryFilter)`. The class is described as "An incomplete Repository implementation using Mongo as a backing data store."
 - **`WrapperModel`**: Three properties (`LeftXrefs`, `RightXrefs`, `ChildPrimaryKeys`) throw `NotImplementedException`.
 - **`DaoInheritanceRepository.Create`**: Has a TODO for implementing transaction functionality in `SqlStringBuilder`.
 - **`DaoRepository.SetDaoCollectionValues`**: Has a TODO to define `IMetaProvider` and inject it instead of direct `Meta.SetUuid`/`Meta.SetCuid` calls.
